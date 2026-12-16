@@ -1,0 +1,5 @@
+build/
+Frameworks/
+ELISMobile.xcodeproj/
+.DS_Store
+*.xcuserstate
