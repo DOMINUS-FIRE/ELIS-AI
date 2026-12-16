@@ -1,0 +1,29 @@
+name: Build ELIS iPhone IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'ELIS/**'
+      - 'tools/**'
+      - 'project.yml'
+      - '.github/workflows/build-ios.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Xcode version
+        run: xcodebuild -version
+      - name: Prepare and compile
+        run: bash tools/build-unsigned-ipa.sh
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ELIS-Mobile-v0.1.0-unsigned
+          path: build/ELIS-Mobile-v0.1.0-unsigned.ipa
+          if-no-files-found: error

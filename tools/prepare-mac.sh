@@ -1,0 +1,26 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ "$(uname -s)" != Darwin ]]; then
+  echo "This script needs macOS with Xcode."
+  exit 1
+fi
+if ! command -v xcodegen >/dev/null; then
+  if ! command -v brew >/dev/null; then
+    echo "Install XcodeGen (brew install xcodegen) and retry."
+    exit 1
+  fi
+  brew install xcodegen
+fi
+TAG="b13359"
+if [[ ! -f "Frameworks/llama.xcframework/Info.plist" ]]; then
+  mkdir -p Frameworks
+  TEMP="$(mktemp -d)"
+  trap 'rm -rf "$TEMP"' EXIT
+  curl -fL --retry 3 "https://github.com/ggml-org/llama.cpp/releases/download/${TAG}/llama-${TAG}-xcframework.zip" -o "$TEMP/llama.zip"
+  unzip -q "$TEMP/llama.zip" -d "$TEMP/extracted"
+  FRAMEWORK="$(find "$TEMP/extracted" -type d -name llama.xcframework -print -quit)"
+  [[ -n "$FRAMEWORK" ]] || { echo "llama.xcframework not found in release"; exit 1; }
+  ditto "$FRAMEWORK" "Frameworks/llama.xcframework"
+fi
+xcodegen generate --spec project.yml
