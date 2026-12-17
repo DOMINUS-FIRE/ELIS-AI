@@ -22,13 +22,13 @@ jobs:
           CANDIDATE="$(find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' | sort | tail -1)"
           if [[ -n "$CANDIDATE" ]]; then sudo xcode-select -s "$CANDIDATE/Contents/Developer"; fi
           xcodebuild -version
-      - name: Test command routing
+      - name: Test tool protocol
         run: bash tools/test-routing.sh
       - name: Prepare and compile
         run: bash tools/build-unsigned-ipa.sh
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: ELIS-Mobile-v0.1.6-unsigned
-          path: build/ELIS-Mobile-v0.1.6-unsigned.ipa
+          name: ELIS-Mobile-v0.1.7-unsigned
+          path: build/ELIS-Mobile-v0.1.7-unsigned.ipa
           if-no-files-found: error

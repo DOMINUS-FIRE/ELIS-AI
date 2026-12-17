@@ -170,11 +170,15 @@ final class DeviceTools {
             let apparent_temperature: Double
             let weather_code: Int
             let wind_speed_10m: Double
+            let precipitation: Double?
         }
         struct Daily: Decodable {
             let temperature_2m_max: [Double]
             let temperature_2m_min: [Double]
             let weather_code: [Int]
+            let time: [String]?
+            let precipitation_probability_max: [Double?]?
+            let wind_speed_10m_max: [Double?]?
         }
         let current: Current?
         let daily: Daily?
@@ -211,63 +215,57 @@ final class DeviceTools {
         let time: Date
     }
     private var previousWeather: WeatherTarget?
-    private var previousWeatherDate: Date?
-    private func weather(_ text: String, followup: Bool = false) async throws -> String {
+    private func weather(city requested: String, day: Int) async throws -> String {
         var latitude: Double
         var longitude: Double
         let place: String
-        // Explicit city requests never read location. Only local weather uses permission.
-        let cityWords = text.contains(" в ") ? text.components(separatedBy: " в ") : text.components(separatedBy: " in ")
-        if followup, let target = previousWeather, Date().timeIntervalSince(target.time) < 600 {
+        let name = requested.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name == "@previous" {
+            guard let target = previousWeather else { return "Предыдущий город не определён. Уточни город." }
             latitude = target.latitude; longitude = target.longitude; place = target.place
-        } else if cityWords.count > 1 && !["моем городе", "нашем городе", "городе", "моем районе", "нашем районе", "этот момент", "данный момент"].contains(cityWords.last ?? "") {
-            let suffix = cityWords.last ?? ""
-            let rawName = suffix.replacingOccurrences(of: #"\b(сегодня|завтра|послезавтра|сейчас|на улице|вечером|утром|днем)\b"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
-            let aliases = ["москве":"Москва","петербурге":"Санкт-Петербург","санкт петербурге":"Санкт-Петербург","кирове":"Киров","риге":"Рига","алании":"Аланья","аланье":"Аланья","анталии":"Анталья","лондоне":"Лондон","париже":"Париж","берлине":"Берлин","нью йорке":"Нью-Йорк"]
-            let name = aliases[rawName] ?? rawName
-            guard !name.isEmpty else { return "Назови город или спроси погоду здесь." }
+        } else if !name.isEmpty {
             let found = try await requestJSON(SearchEnvelope.self, host: "geocoding-api.open-meteo.com", path: "/v1/search", query: [.init(name: "name", value: name), .init(name: "count", value: "1"), .init(name: "language", value: "ru")])
             if let hit = found.results?.first {
                 latitude = hit.latitude; longitude = hit.longitude; place = hit.name
             } else if let mark = try? await CLGeocoder().geocodeAddressString(name).first, let fix = mark.location {
                 latitude = fix.coordinate.latitude; longitude = fix.coordinate.longitude; place = mark.locality ?? name
-            } else { return "Не нашла город. Назови его в именительном падеже." }
+            } else { return "Не нашла город \(name). Уточни его название." }
         } else {
             let fix = try await location.current()
             try Task.checkCancellation()
             latitude = fix.coordinate.latitude; longitude = fix.coordinate.longitude
             place = await city(fix)
         }
-        // Weather is a network feature. Use roughly one-kilometre location, not the exact address.
+        // Only approximate coordinates go to the weather service.
         latitude = (latitude * 100).rounded() / 100
         longitude = (longitude * 100).rounded() / 100
         let response = try await requestJSON(WeatherEnvelope.self, host: "api.open-meteo.com", path: "/v1/forecast", query: [
             .init(name: "latitude", value: String(latitude)), .init(name: "longitude", value: String(longitude)),
-            .init(name: "current", value: "temperature_2m,apparent_temperature,weather_code,wind_speed_10m"),
-            .init(name: "daily", value: "weather_code,temperature_2m_max,temperature_2m_min"),
-            .init(name: "timezone", value: "auto"), .init(name: "forecast_days", value: "3")
+            .init(name: "current", value: "temperature_2m,apparent_temperature,weather_code,wind_speed_10m,precipitation"),
+            .init(name: "daily", value: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max"),
+            .init(name: "timezone", value: "auto"), .init(name: "forecast_days", value: "7")
         ])
         previousWeather = WeatherTarget(latitude: latitude, longitude: longitude, place: place, time: Date())
-        previousWeatherDate = Date()
-        let futureDay = text.contains("послезавтра") ? 2 : ((text.contains("завтра") || text.contains("tomorrow")) ? 1 : 0)
-        if futureDay > 0, let daily = response.daily, daily.weather_code.count > futureDay,
-           daily.temperature_2m_min.count > futureDay, daily.temperature_2m_max.count > futureDay {
-            let day = futureDay == 1 ? "завтра" : "послезавтра"
-            return "Прогноз на \(day), \(place): \(condition(daily.weather_code[futureDay])), от \(RussianSpeech.number(Int(daily.temperature_2m_min[futureDay].rounded()), form: .genitive)) до \(RussianSpeech.number(Int(daily.temperature_2m_max[futureDay].rounded()), form: .genitive)) градусов."
+        var data = ["Город: " + place]
+        if day == 0, let current = response.current {
+            data.append("Сейчас: \(condition(current.weather_code)), температура \(Int(current.temperature_2m.rounded())) °C, ощущается как \(Int(current.apparent_temperature.rounded())) °C, ветер \(Int(current.wind_speed_10m.rounded())) км/ч.")
+            if let precipitation = current.precipitation { data.append("Текущие осадки: \(precipitation) мм.") }
         }
-        guard let current = response.current else { throw ELISFailure.message("Не получила текущую погоду.") }
-        if CommandRouting.wantsTemperature(text) {
-            if text.contains("ощущается") || text.contains("feels like") { return "Ощущается как \(temperature(current.apparent_temperature))." }
-            return "Сейчас на улице \(temperature(current.temperature_2m))."
+        if let daily = response.daily, daily.weather_code.indices.contains(day), daily.temperature_2m_min.indices.contains(day), daily.temperature_2m_max.indices.contains(day) {
+            let date = daily.time.flatMap { $0.indices.contains(day) ? $0[day] : nil } ?? "день +\(day)"
+            data.append("Прогноз на \(date): \(condition(daily.weather_code[day])), минимум \(Int(daily.temperature_2m_min[day].rounded())) °C, максимум \(Int(daily.temperature_2m_max[day].rounded())) °C.")
+            if let chances = daily.precipitation_probability_max, chances.indices.contains(day), let chance = chances[day] { data.append("Вероятность осадков до \(Int(chance.rounded()))%.") }
+            if let winds = daily.wind_speed_10m_max, winds.indices.contains(day), let wind = winds[day] { data.append("Максимальный ветер \(Int(wind.rounded())) км/ч.") }
         }
-        return "\(place). Сейчас \(condition(current.weather_code)), \(temperature(current.temperature_2m)), ощущается как \(temperature(current.apparent_temperature)), ветер \(RussianSpeech.quantity(Int(current.wind_speed_10m.rounded()), forms: ["километр", "километра", "километров"])) в час."
+        guard data.count > 1 else { throw ELISFailure.message("Погодный сервис не вернул данные на этот день.") }
+        return data.joined(separator: " ")
     }
 
-    private func agenda(_ text: String) async throws -> String {
+    private func agenda(day: Int) async throws -> String {
         guard await authorizeCalendar() else { return "Нет доступа к календарю. Разреши его в настройках." }
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date())
-        let start = text.contains("завтра") ? (cal.date(byAdding: .day, value: 1, to: today) ?? today) : today
+        let start = cal.date(byAdding: .day, value: day, to: today) ?? today
         let end = cal.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86400)
         let list = events.events(matching: events.predicateForEvents(withStart: start, end: end, calendars: nil))
             .sorted { $0.startDate < $1.startDate }.prefix(8)
@@ -283,10 +281,8 @@ final class DeviceTools {
         }
         return list.isEmpty ? "Незавершённых напоминаний нет." : list.prefix(8).map { $0.title ?? "Напоминание" }.joined(separator: ". ")
     }
-    private func contact(_ text: String) async throws -> String {
-        let prefixes = ["найди контакт ", "контакт ", "номер телефона ", "номер контакта ", "номер "]
-        guard let prefix = prefixes.first(where: { text.hasPrefix($0) }) else { return "Назови имя: например, найди контакт Анна." }
-        let name = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+    private func contact(_ query: String) async throws -> String {
+        let name = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return "Назови имя контакта." }
         guard await authorizeContacts() else { return "Нет доступа к контактам. Разреши его в настройках." }
         let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactPhoneNumbersKey] as [CNKeyDescriptor]
@@ -298,61 +294,56 @@ final class DeviceTools {
         return person.givenName + " " + person.familyName + ". Номер: " + RussianSpeech.digitSequence(phone.value.stringValue)
     }
 
-    // Only explicit commands read personal data; the model cannot invoke arbitrary iOS APIs.
-    // These results are returned directly, never appended to AI conversation history.
-    private(set) var lastRoute = "none"
-    func handle(_ input: String) async -> String? {
-        let text = CommandRouting.withoutName(input)
-        lastRoute = "none"
+    // This dispatcher accepts only structured, validated tool calls from Qwen.
+    // It never inspects the user's raw phrasing or permits arbitrary iOS APIs.
+    func execute(_ call: ToolCall) async -> ToolResult {
+        guard call.valid else { return ToolResult(call: call, content: "Не выполнено: некорректные параметры. Уточни запрос.") }
+        let result: String
         do {
-            if let alarm = AlarmCommand.parse(input) {
-                lastRoute = "alarm"
-                previousWeatherDate = nil
-                return await AlarmService.shared.handle(alarm, input: input)
-            }
-            let recentWeather = previousWeatherDate.map { Date().timeIntervalSince($0) < 180 } ?? false
-            let followup = recentWeather && !text.contains(" в ") && (text.hasPrefix("а ") || !CommandRouting.isWeather(text)) && CommandRouting.isWeather(text, followup: true)
-            if CommandRouting.isWeather(text, followup: recentWeather) {
-                lastRoute = "weather"
-                return try await weather(text, followup: followup)
-            }
-            previousWeatherDate = nil
-            if ["где я", "где я нахожусь", "мое местоположение", "моя геопозиция", "в каком я городе"].contains(text) {
-                lastRoute = "location"
+            try Task.checkCancellation()
+            switch call.tool {
+            case .weather:
+                result = try await weather(city: call.arg ?? "", day: call.n ?? 0)
+            case .location:
                 let fix = try await location.current()
-                return "Ты находишься в районе: " + (await city(fix)) + "."
-            }
-            if text.contains("который час") || text.contains("сколько времени") || text == "время" { lastRoute = "clock"; return "Сейчас " + clock(Date()) + "." }
-            if text.contains("какое сегодня число") || text.contains("какая сегодня дата") || text.contains("какой сегодня день") || text == "дата" { lastRoute = "date"; return "Сегодня " + clock(Date(), dateStyle: .full, timeStyle: .none) + "." }
-            if text.contains("заряд") || text.contains("батаре") {
-                lastRoute = "battery"
+                result = "Текущий район: " + (await city(fix)) + "."
+            case .time: result = "Местное время: " + clock(Date()) + "."
+            case .date: result = "Местная дата: " + clock(Date(), dateStyle: .full, timeStyle: .none) + "."
+            case .battery:
                 UIDevice.current.isBatteryMonitoringEnabled = true
                 let value = UIDevice.current.batteryLevel
-                return value < 0 ? "Не удалось определить заряд." : "Заряд айфона: \(RussianSpeech.quantity(Int((value * 100).rounded()), forms: ["процент", "процента", "процентов"]))."
-            }
-            if text.contains("календар") || text.contains("мои встречи") || text.contains("мое расписание") || text.contains("что у меня сегодня") { lastRoute = "calendar"; return try await agenda(text) }
-            if text.contains("мои напоминания") || text.contains("список напоминаний") || text == "напоминания" { lastRoute = "reminders"; return try await reminders() }
-            if text.hasPrefix("добавь напоминание ") {
-                lastRoute = "reminders"
-                let title = String(text.dropFirst("добавь напоминание ".count))
-                guard !title.isEmpty else { return "Уточни текст напоминания." }
-                guard await authorizeReminders(), let cal = events.defaultCalendarForNewReminders() else { return "Нет доступного списка напоминаний." }
-                try Task.checkCancellation()
-                let reminder = EKReminder(eventStore: events); reminder.title = title; reminder.calendar = cal
-                try events.save(reminder, commit: true)
-                return "Добавила напоминание без даты: " + title + "."
-            }
-            if text.hasPrefix("найди контакт") || text.hasPrefix("контакт ") || text.hasPrefix("номер телефона") || text.hasPrefix("номер контакта") { lastRoute = "contacts"; return try await contact(text) }
-            for (prefix, host, path, key) in [("найди в интернете ", "www.google.com", "/search", "q"), ("поищи в интернете ", "www.google.com", "/search", "q"), ("найди на карте ", "maps.apple.com", "/", "q")] {
-                if text.hasPrefix(prefix) {
-                    lastRoute = "search"
-                    var url = URLComponents(); url.scheme = "https"; url.host = host; url.path = path
-                    url.queryItems = [.init(name: key, value: String(text.dropFirst(prefix.count)))]
-                    if let full = url.url { try Task.checkCancellation(); await UIApplication.shared.open(full) }
-                    return "Открыла поиск."
+                result = value < 0 ? "Не удалось определить заряд." : "Заряд айфона: \(RussianSpeech.quantity(Int((value * 100).rounded()), forms: ["процент", "процента", "процентов"]))."
+            case .calendar: result = try await agenda(day: call.n ?? 0)
+            case .reminders: result = try await reminders()
+            case .reminder_add:
+                guard await authorizeReminders(), let cal = events.defaultCalendarForNewReminders() else {
+                    return ToolResult(call: call, content: "Не создано: нет доступного списка напоминаний.")
                 }
+                try Task.checkCancellation()
+                let reminder = EKReminder(eventStore: events); reminder.title = call.arg ?? ""; reminder.calendar = cal
+                try events.save(reminder, commit: true)
+                result = "Создала напоминание без срока: " + (call.arg ?? "") + "."
+            case .contact: result = try await contact(call.arg ?? "")
+            case .timer, .alarm_after:
+                result = await AlarmService.shared.handle(.schedule(seconds: TimeInterval(call.n ?? 0), timer: call.tool == .timer))
+            case .alarm_at:
+                result = await AlarmService.shared.handle(.clock(hour: call.n ?? 0, minute: call.m ?? 0, tomorrow: call.day == 1, today: call.day == 0))
+            case .alarm_list:
+                result = await AlarmService.shared.handle(.list)
+            case .alarm_cancel:
+                result = await AlarmService.shared.handle(.cancel, scope: call.arg ?? "any", all: call.all == true)
+            case .web_search, .map_search:
+                let isMap = call.tool == .map_search
+                var url = URLComponents(); url.scheme = "https"
+                url.host = isMap ? "maps.apple.com" : "www.google.com"
+                url.path = isMap ? "/" : "/search"
+                url.queryItems = [.init(name: "q", value: call.arg ?? "")]
+                try Task.checkCancellation()
+                if let full = url.url, await UIApplication.shared.open(full) {
+                    result = isMap ? "Открыла поиск на карте." : "Открыла поиск в браузере. Результаты страницы не прочитаны."
+                } else { result = "Не удалось открыть поиск." }
             }
-            return nil
-        } catch { return "Не удалось выполнить запрос. " + error.localizedDescription }
+        } catch { result = "Не удалось выполнить инструмент: " + error.localizedDescription }
+        return ToolResult(call: call, content: result)
     }
 }

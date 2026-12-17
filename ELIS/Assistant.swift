@@ -208,6 +208,7 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     func stop() {
         if isActive { DiagnosticLog.shared.add("session", "Остановлена") }
         lastHeard = nil
+        history.removeAll { $0.privateResult == true }
         epoch = UUID()
         progressEpoch = UUID()
         task?.cancel(); task = nil
@@ -289,20 +290,54 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                 if learned && (Self.command(trimmed).hasPrefix("запомни ") || Self.command(trimmed).hasPrefix("remember ")) {
                     self.say(VoiceProfile.language(trimmed) == "en" ? "I’ll remember that." : "Хорошо, я запомнила."); return
                 }
-                if let result = await self.device.handle(trimmed) {
+                // Qwen sees the natural utterance and decides whether and how to
+                // use the available tools. No phrase table executes device actions.
+                var results = [ToolResult]()
+                var seen = Set<ToolCall>()
+                var draft: String?
+                var forceFinal = false
+                for step in 0...3 {
                     try self.check(ticket)
-                    let route = self.device.lastRoute
-                    DiagnosticLog.shared.add("route", route + String(format: " · %.2fs", Date().timeIntervalSince(started)))
-                    self.say(result, logText: !["contacts", "calendar", "reminders", "location"].contains(route)); return
+                    self.message = results.isEmpty ? "Думаю…" : "Обрабатываю полученные данные…"
+                    let decisionStarted = Date()
+                    let decision = try await self.brain.decide(trimmed, history: self.history,
+                        personal: self.personalMemory.prompt, results: results, final: step == 3 || forceFinal)
+                    try self.check(ticket)
+                    DiagnosticLog.shared.add("model-decision", self.actualBrain.label + String(format: " · %.2fs", Date().timeIntervalSince(decisionStarted)))
+                    if let response = decision?.answer { draft = response; break }
+                    guard let call = decision?.call, step < 3, !forceFinal else { break }
+                    guard call.valid else { break }
+                    if seen.contains(call) {
+                        DiagnosticLog.shared.add("tool", "Повтор заблокирован: " + call.tool.rawValue)
+                        forceFinal = true
+                        continue
+                    }
+                    seen.insert(call)
+                    self.message = call.tool.label + "…"
+                    let callData = (try? JSONEncoder().encode(call)).flatMap { String(data: $0, encoding: .utf8) } ?? call.tool.rawValue
+                    DiagnosticLog.shared.add("tool-selected", call.tool.privateData ? call.tool.rawValue + " [параметры скрыты]" : callData)
+                    let toolStarted = Date()
+                    let result = await self.device.execute(call)
+                    try self.check(ticket)
+                    results.append(result)
+                    DiagnosticLog.shared.add("tool-result", call.tool.rawValue + String(format: " · %.2fs · ", Date().timeIntervalSince(toolStarted)) + (call.tool.privateData ? "[личные данные скрыты]" : result.content))
+                    // An action may have succeeded even if the model fails to
+                    // generate its final reply; the actual OS result stays authoritative.
                 }
-                let rawAnswer = try await self.brain.answer(trimmed, history: self.history, personal: self.personalMemory.prompt)
-                try self.check(ticket)
+                let actual = results.map(\.content).joined(separator: " ")
+                var rawAnswer = draft ?? (actual.isEmpty ? "Не смогла уверенно обработать запрос. Уточни, пожалуйста." : actual)
+                if !results.isEmpty && results.allSatisfy({ $0.call.tool.changesDevice }) {
+                    rawAnswer = actual
+                }
                 let answer = RussianSpeech.feminine(rawAnswer)
-                DiagnosticLog.shared.add("route", self.actualBrain.label + String(format: " · %.2fs", Date().timeIntervalSince(started)))
-                self.history.append(DialogueTurn(user: trimmed, assistant: answer))
+                let privateResult = results.contains { $0.call.tool.privateData }
+                DiagnosticLog.shared.add("route", "Qwen → " + results.map { $0.call.tool.rawValue }.joined(separator: ", ") + String(format: " · %.2fs", Date().timeIntervalSince(started)))
+                self.history.append(DialogueTurn(user: trimmed, assistant: answer, privateResult: privateResult))
                 self.history = Array(self.history.suffix(24))
-                if let data = try? JSONEncoder().encode(self.history) { UserDefaults.standard.set(data, forKey: self.historyKey) }
-                self.say(answer)
+                if let data = try? JSONEncoder().encode(self.history.filter { $0.privateResult != true }) {
+                    UserDefaults.standard.set(data, forKey: self.historyKey)
+                }
+                self.say(answer, logText: !privateResult)
             } catch {
                 if self.epoch == ticket && !Task.isCancelled { self.fail(error) }
             }

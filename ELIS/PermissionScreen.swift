@@ -87,13 +87,13 @@ struct PermissionScreen: View {
                     } label: { Label("Настройки разрешений iOS", systemImage: "gear") }
                     if !permissionMessage.isEmpty { Text(permissionMessage).font(.footnote).foregroundStyle(.secondary) }
                 }
-                Section("Голосовые команды") {
+                Section("Что умеет Элис") {
                     Text("«Какая погода?», «Где я?», «Что в календаре завтра?», «Мои напоминания», «Найди контакт Анна», «Какой заряд?», «Найди в интернете…»")
                     Text("«Стоп», «Тихо», «Замолчи» — прервать ответ. Нажатие на сферу во время ответа тоже прерывает речь.")
-                    Text("Погода и поиск используют интернет. Данные контактов и календаря не отправляются в нейросеть и не сохраняются в её истории.")
+                    Text("Qwen сама выбирает инструмент по смыслу, без фиксированных формулировок. Погода и открытие поиска используют интернет. Данные контактов и календаря обрабатываются локально, в сохранённую историю и лог ответы с ними не попадают.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Section { Text("ELIS Mobile 0.1.6").font(.footnote).foregroundStyle(.secondary) }
+                Section { Text("ELIS Mobile 0.1.7").font(.footnote).foregroundStyle(.secondary) }
             }
             .confirmationDialog("Удалить сохранённые сведения и историю?", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("Очистить", role: .destructive) { assistant.clearPersonalMemory() }

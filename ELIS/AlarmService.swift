@@ -97,7 +97,7 @@ final class AlarmService {
         return f.string(from: date)
     }
 
-    func handle(_ command: AlarmCommand, input: String) async -> String {
+    func handle(_ command: AlarmCommand, scope: String = "any", all: Bool = false) async -> String {
         switch command {
         case .clarify: return "Скажи, на какое время поставить будильник или через сколько минут запустить таймер."
         case .list:
@@ -105,11 +105,9 @@ final class AlarmService {
             if future.isEmpty { return "Активных будильников и таймеров нет." }
             return future.prefix(5).map { ($0.timer ? "Таймер: " : "Будильник: ") + format($0.date) }.joined(separator: ". ") + "."
         case .cancel:
-            let text = CommandRouting.clean(input)
-            let timerOnly = text.contains("таймер") || text.contains("timer")
-            let alarmOnly = !timerOnly && (text.contains("будильник") || text.contains("alarm"))
+            let timerOnly = scope == "timer"
+            let alarmOnly = scope == "alarm"
             var matches = entries.filter { (!timerOnly || $0.timer) && (!alarmOnly || !$0.timer) }
-            let all = text.contains("все") || text.contains("all")
             if !all { matches = Array(matches.sorted { $0.date < $1.date }.suffix(1)) }
             guard !matches.isEmpty else { return "Не нашла такой будильник или таймер." }
             var canceled = [UUID]()

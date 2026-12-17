@@ -38,6 +38,6 @@ python3 tools/make-alarm.py "$APP/ELISAlarm.wav"
 rm -rf build/ipa
 mkdir -p build/ipa/Payload
 ditto "$APP" build/ipa/Payload/ELIS.app
-rm -f build/ELIS-Mobile-v0.1.6-unsigned.ipa
-(cd build/ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../ELIS-Mobile-v0.1.6-unsigned.ipa)
-echo "Unsigned IPA: build/ELIS-Mobile-v0.1.6-unsigned.ipa"
+rm -f build/ELIS-Mobile-v0.1.7-unsigned.ipa
+(cd build/ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../ELIS-Mobile-v0.1.7-unsigned.ipa)
+echo "Unsigned IPA: build/ELIS-Mobile-v0.1.7-unsigned.ipa"

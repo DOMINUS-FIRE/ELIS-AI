@@ -4,6 +4,7 @@ import llama
 struct DialogueTurn: Codable {
     let user: String
     let assistant: String
+    var privateResult: Bool? = nil
 }
 
 actor LocalBrain {
@@ -55,15 +56,23 @@ actor LocalBrain {
             .replacingOccurrences(of: "|>", with: "|›")
     }
 
-    private func prompt(turns: [DialogueTurn], input: String, personal: String) -> String {
-        var system = "Ты Элис (ELIS), эволюционирующая логико-интеллектуальная система, личная голосовая помощница. Ты создана DOMINUS. Говори естественно по-русски, дружелюбно, коротко, уверенно и по существу; не перечисляй свои функции без просьбы. Отвечай как личная помощница, а не как чат-бот. Учитывай предыдущий диалог и смысл коротких уточнений. В простых задачах сначала проверь арифметику. Не выдумывай факты и не обещай действия, которые не можешь выполнить. Если вопрос на другом языке, отвечай на нём. Не озвучивай разметку и скрытые рассуждения. Ты женщина: о себе всегда говори в женском роде (поняла, узнала, готова, нашла, запомнила), никогда в мужском. Правильно склоняй числительные и согласуй существительные: один градус, два градуса, пять градусов, от трёх до пяти. По возможности пиши числа словами, особенно даты, время и суммы. Отвечай на языке пользователя: на естественном английском, если он говорит по-английски; иначе на русском. Соблюдай указания пользователя по обращению и стилю, если это не противоречит твоей роли."
+    private func prompt(turns: [DialogueTurn], input: String, personal: String, results: [ToolResult], final: Bool) -> String {
+        var system = "Ты Элис, личная голосовая помощница DOMINUS. Говори на языке пользователя кратко и естественно, от женского лица. Учитывай диалог, память и смысл уточнений. Не выдумывай факты. Правильно склоняй числительные. Соблюдай указания пользователя по обращению и стилю.\n" + ToolProtocol.instructions
+        if final { system += "\nЛимит вызовов исчерпан. Сейчас только JSON с answer, используй уже полученные данные." }
         if !personal.isEmpty { system += "\nСведения, добровольно сообщённые пользователем в прошлых разговорах. Не выдумывай дополнительных фактов.\n" + clean(personal) }
         var result = "<|im_start|>system\n\(system)<|im_end|>\n"
         for turn in turns {
             result += "<|im_start|>user\n\(clean(turn.user))<|im_end|>\n"
-            result += "<|im_start|>assistant\n\(clean(turn.assistant))<|im_end|>\n"
+            let previous = (try? JSONEncoder().encode(["answer": turn.assistant])).flatMap { String(data: $0, encoding: .utf8) } ?? turn.assistant
+            result += "<|im_start|>assistant\n\(clean(previous))<|im_end|>\n"
         }
-        return result + "<|im_start|>user\n\(clean(input))<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        result += "<|im_start|>user\n\(clean(input))<|im_end|>\n"
+        for item in results {
+            let callJSON = (try? JSONEncoder().encode(item.call)).flatMap { String(data: $0, encoding: .utf8) } ?? item.call.tool.rawValue
+            result += "<|im_start|>assistant\n" + clean(callJSON) + "<|im_end|>\n"
+            result += "<|im_start|>user\n<tool_response>\n" + clean(String(item.content.prefix(1000))) + "\n</tool_response><|im_end|>\n"
+        }
+        return result + "<|im_start|>assistant\n<think>\n\n</think>\n\n"
     }
 
     private func tokenize(_ text: String, _ vocab: OpaquePointer) throws -> [llama_token] {
@@ -79,18 +88,18 @@ actor LocalBrain {
         return Array(tokens.prefix(Int(count)))
     }
 
-    func answer(_ input: String, history: [DialogueTurn], personal: String = "") throws -> String {
+    func decide(_ input: String, history: [DialogueTurn], personal: String = "", results: [ToolResult] = [], final: Bool = false) throws -> ModelDecision? {
         try Task.checkCancellation()
         guard let context, let model, let vocab = llama_model_get_vocab(model) else {
             throw ELISFailure.message("Нейросеть ещё не готова.")
         }
-        let generationLimit = 256
+        let generationLimit = 384
         var turns = Array(history.suffix(6))
         let input = String(input.prefix(1800))
-        var tokens = try tokenize(prompt(turns: turns, input: input, personal: personal), vocab)
+        var tokens = try tokenize(prompt(turns: turns, input: input, personal: String(personal.prefix(1200)), results: results, final: final), vocab)
         while tokens.count > contextLength - generationLimit && !turns.isEmpty {
             turns.removeFirst()
-            tokens = try tokenize(prompt(turns: turns, input: input, personal: personal), vocab)
+            tokens = try tokenize(prompt(turns: turns, input: input, personal: String(personal.prefix(1200)), results: results, final: final), vocab)
         }
         guard tokens.count <= contextLength - generationLimit else {
             throw ELISFailure.message("Слишком длинная фраза. Попробуй сказать короче.")
@@ -108,9 +117,14 @@ actor LocalBrain {
             throw ELISFailure.message("Не удалось запустить генерацию.")
         }
         defer { llama_sampler_free(sampler) }
+        let grammar = final ? ToolProtocol.grammar.replacingOccurrences(of: "(answer | weather | simple | named | offset | relative | alarm | cancel)", with: "answer") : ToolProtocol.grammar
+        guard let constrained = grammar.withCString({ g in "root".withCString { root in llama_sampler_init_grammar(vocab, g, root) } }) else {
+            throw ELISFailure.message("Не удалось подготовить протокол инструментов.")
+        }
+        llama_sampler_chain_add(sampler, constrained)
         llama_sampler_chain_add(sampler, llama_sampler_init_top_k(32))
         llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.90, 1))
-        llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.35))
+        llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.2))
         llama_sampler_chain_add(sampler, llama_sampler_init_dist(0xFFFFFFFF))
         var output = [UInt8]()
         for _ in 0..<generationLimit {
@@ -121,17 +135,13 @@ actor LocalBrain {
             let n = piece.withUnsafeMutableBufferPointer { buffer in
                 llama_token_to_piece(vocab, next, buffer.baseAddress, Int32(buffer.count), 0, false)
             }
-            if n > 0 { output += piece.prefix(Int(n)).map { UInt8(bitPattern: $0) } }
+            if n > 0 && n <= piece.count { output += piece.prefix(Int(n)).map { UInt8(bitPattern: $0) } }
+            if output.last == 125, let decision = ModelDecision.parse(String(decoding: output, as: UTF8.self)) { return decision }
             let decode = withUnsafeMutablePointer(to: &next) { pointer in
                 llama_decode(context, llama_batch_get_one(pointer, 1))
             }
             guard decode == 0 else { break }
         }
-        var result = String(decoding: output, as: UTF8.self)
-        if let r = result.range(of: "</think>", options: .backwards) { result = String(result[r.upperBound...]) }
-        if let r = result.range(of: "<think>") { result = String(result[..<r.lowerBound]) }
-        if let r = result.range(of: "<|im_end|>") { result = String(result[..<r.lowerBound]) }
-        result = result.trimmingCharacters(in: .whitespacesAndNewlines)
-        return result.isEmpty ? "Не смогла сформулировать ответ. Спроси ещё раз." : result
+        return ModelDecision.parse(String(decoding: output, as: UTF8.self))
     }
 }
