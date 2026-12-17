@@ -23,4 +23,5 @@ if [[ ! -f "Frameworks/llama.xcframework/Info.plist" ]]; then
   [[ -n "$FRAMEWORK" ]] || { echo "llama.xcframework not found in release"; exit 1; }
   ditto "$FRAMEWORK" "Frameworks/llama.xcframework"
 fi
+python3 tools/make-icon.py
 xcodegen generate --spec project.yml

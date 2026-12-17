@@ -1,30 +1,63 @@
 import AVFoundation
 import Foundation
 
-// Prefer an enhanced installed Russian female voice, without requiring a PC or a cloud service.
 enum VoiceProfile {
-    static func utterance(for text: String) -> AVSpeechUtterance {
-        let cleaned = text
-            .replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
-            .replacingOccurrences(of: #"https?://\S+"#, with: "ссылка", options: .regularExpression)
-            .replacingOccurrences(of: #"(?m)^\s{0,3}(?:#{1,6}\s+|[-*]\s+)"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: "**", with: "")
-            .replacingOccurrences(of: "`", with: "")
-            .replacingOccurrences(of: "ELIS", with: "Элис", options: .caseInsensitive)
-            .replacingOccurrences(of: #"\n+"#, with: "\n", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let utterance = AVSpeechUtterance(string: cleaned.isEmpty ? "Не удалось сформировать ответ." : cleaned)
-        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.lowercased().hasPrefix("ru") }
-        let preferred = voices.max { score($0) < score($1) }
-        utterance.voice = preferred ?? AVSpeechSynthesisVoice(language: "ru-RU")
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.91
-        utterance.pitchMultiplier = 1.0
-        utterance.volume = 1.0
-        return utterance
+    static let selectionKey = "elis.voice.system"
+    static var useSystem: Bool { UserDefaults.standard.bool(forKey: selectionKey) }
+    static func chunks(_ source: String) -> [String] {
+        let text = spokenText(source)
+        // Keep neural inference short so first audio starts sooner.
+        var result: [String] = []
+        var current = ""
+        for word in text.split(whereSeparator: { $0.isWhitespace }) {
+            if current.count + word.count > 135 && !current.isEmpty {
+                result.append(current); current = ""
+            }
+            if !current.isEmpty { current += " " }
+            current += word
+            if (word.last.map { ".!?;".contains($0) } ?? false) && current.count > 32 {
+                result.append(current); current = ""
+            }
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
     }
 
-    private static func score(_ voice: AVSpeechSynthesisVoice) -> Int {
-        let gender = voice.gender == .female ? 100 : (voice.gender == .unspecified ? 25 : 0)
-        return gender + voice.quality.rawValue * 10 + (voice.language == "ru-RU" ? 2 : 0)
+    static func preferredRussianVoice() -> AVSpeechSynthesisVoice? {
+        let russian = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.lowercased().hasPrefix("ru") }
+        let female = russian.filter { $0.gender == .female }
+        // Prefer a downloaded premium/enhanced female voice to the compact voice.
+        let pool = female.isEmpty ? russian : female
+        return pool.sorted {
+            if $0.quality.rawValue != $1.quality.rawValue { return $0.quality.rawValue > $1.quality.rawValue }
+            let a = $0.language == "ru-RU"
+            let b = $1.language == "ru-RU"
+            if a != b { return a }
+            return $0.identifier < $1.identifier
+        }.first ?? AVSpeechSynthesisVoice(language: "ru-RU")
+    }
+
+    static func spokenText(_ source: String) -> String {
+        var text = source
+        // Preserve the words and punctuation, but do not read formatting aloud.
+        text = text.replacingOccurrences(of: #"\[([^\]]+)\]\([^\)]+\)"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"https?://[^\s]+"#, with: " ссылка ", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?m)^\s{0,3}#{1,6}\s+"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?m)^\s*[-*•]\s+"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+        text = text.replacingOccurrences(of: #"\bELIS\b"#, with: "Элис", options: [.regularExpression, .caseInsensitive])
+        text = text.replacingOccurrences(of: #"\n+"#, with: ". ", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func utterance(_ source: String) -> AVSpeechUtterance {
+        let utterance = AVSpeechUtterance(string: spokenText(source))
+        utterance.voice = preferredRussianVoice()
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.93
+        utterance.pitchMultiplier = 1.0
+        utterance.volume = 1.0
+        utterance.postUtteranceDelay = 0.07
+        return utterance
     }
 }

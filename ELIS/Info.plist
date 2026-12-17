@@ -13,6 +13,10 @@
   <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
   <key>LSRequiresIPhoneOS</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>Элис слушает тебя, только когда ты включаешь голосовой диалог.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>Элис определяет приблизительное местоположение для погоды и ответа на вопрос о городе. Координаты используются только по запросу.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Элис читает события календаря, когда ты спрашиваешь о расписании.</string>
+  <key>NSRemindersFullAccessUsageDescription</key><string>Элис читает и добавляет напоминания по твоей команде.</string>
+  <key>NSContactsUsageDescription</key><string>Элис ищет контакты по имени, только когда ты просишь.</string>
   <key>UILaunchScreen</key><dict/>
   <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
   <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>

@@ -9,9 +9,25 @@ xcodebuild -project ELISMobile.xcodeproj -scheme ELISMobile \
   build
 APP="build/DerivedData/Build/Products/Release-iphoneos/ELIS.app"
 test -f "$APP/ELIS"
+# Package model data (not in the source repository); the neural voice is offline after install.
+VOICE="vits-piper-ru_RU-irina-medium"
+VOICE_TEMP="$(mktemp -d)"
+trap 'rm -rf "$VOICE_TEMP"' EXIT
+curl -fL --retry 3 "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$VOICE.tar.bz2" -o "$VOICE_TEMP/voice.tar.bz2"
+tar -xjf "$VOICE_TEMP/voice.tar.bz2" -C "$VOICE_TEMP"
+SOURCE="$VOICE_TEMP/$VOICE"
+test -f "$SOURCE/ru_RU-irina-medium.onnx"
+test -f "$SOURCE/tokens.txt"
+test -d "$SOURCE/espeak-ng-data"
+mkdir -p "$APP/ELISVoice"
+cp "$SOURCE/ru_RU-irina-medium.onnx" "$SOURCE/tokens.txt" "$APP/ELISVoice/"
+ditto "$SOURCE/espeak-ng-data" "$APP/ELISVoice/espeak-ng-data"
+if [[ -f "$SOURCE/MODEL_CARD" ]]; then cp "$SOURCE/MODEL_CARD" "$APP/ELISVoice/"; fi
+printf '%s
+' 'Piper Irina model: https://huggingface.co/rhasspy/piper-voices/tree/main/ru/ru_RU/irina/medium' 'Sherpa-ONNX 1.13.8 source: https://github.com/k2-fsa/sherpa-onnx/tree/v1.13.8' 'eSpeak NG source: https://github.com/espeak-ng/espeak-ng' > "$APP/ELISVoice/SOURCES.txt"
 rm -rf build/ipa
 mkdir -p build/ipa/Payload
 ditto "$APP" build/ipa/Payload/ELIS.app
-rm -f build/ELIS-Mobile-v0.1.1-unsigned.ipa
-(cd build/ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../ELIS-Mobile-v0.1.1-unsigned.ipa)
-echo "Unsigned IPA: build/ELIS-Mobile-v0.1.1-unsigned.ipa"
+rm -f build/ELIS-Mobile-v0.1.2-unsigned.ipa
+(cd build/ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../ELIS-Mobile-v0.1.2-unsigned.ipa)
+echo "Unsigned IPA: build/ELIS-Mobile-v0.1.2-unsigned.ipa"

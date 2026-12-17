@@ -1,144 +1,238 @@
 import SwiftUI
 import UIKit
 
+@MainActor
 struct OrbScreen: View {
     @ObservedObject var assistant: Assistant
-    @Environment(\.accessibilityReduceMotion) var reduceMotion
-
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var visibility = 0.0
     @State private var wavesVisible = false
     @State private var startedAt = Date()
+    @State private var settings = false
 
     var body: some View {
         GeometryReader { geo in
-            let diameter = min(geo.size.width * 0.48, geo.size.height * 0.34, 214)
+            let diameter = min(geo.size.width * 0.57, geo.size.height * 0.34, 235)
             ZStack {
                 Color(red: 0.025, green: 0.038, blue: 0.059).ignoresSafeArea()
                 RadialGradient(colors: [Color(red: 0.045, green: 0.12, blue: 0.18), .clear],
                                center: .center, startRadius: 0, endRadius: 320)
                     .ignoresSafeArea()
-                TimelineView(.animation(minimumInterval: 1.0/60, paused: !wavesVisible || reduceMotion)) { ctx in
-                    let t = reduceMotion ? 0 : max(0, ctx.date.timeIntervalSince(startedAt))
-                    let isActive = assistant.isActive
-                    ZStack {
-                        WaveField(t: t, diameter: diameter, level: assistant.level,
+                ZStack {
+                    // The clock stays continuous across listen/think/speak changes.
+                    // Activation is animated independently of the clock.
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !wavesVisible || reduceMotion)) { ctx in
+                        WaveField(t: reduceMotion ? 0 : max(0, ctx.date.timeIntervalSince(startedAt)),
+                                  diameter: diameter,
+                                  level: max(0, min(1, assistant.level)),
                                   processing: assistant.phase == .thinking || assistant.phase == .preparing ? 1 : 0)
-                            .frame(width: diameter * 2.15, height: diameter * 2.15)
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: assistant.level)
-                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: assistant.phase)
-                            .opacity(visibility)
-                            .scaleEffect(0.65 + 0.35 * visibility)
-                            .allowsHitTesting(false)
-                        Button {
-                            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                            assistant.toggle()
-                        } label: {
-                            ZStack {
-                                Circle().fill(
-                                    RadialGradient(colors: isActive
-                                        ? [Color(red: 0.18, green: 0.85, blue: 0.81), Color(red: 0.04, green: 0.35, blue: 0.47), Color(red: 0.035, green: 0.12, blue: 0.22)]
-                                        : [Color(red: 0.10, green: 0.18, blue: 0.23), Color(red: 0.045, green: 0.085, blue: 0.13)],
-                                        center: .topLeading, startRadius: 0, endRadius: diameter))
-                                Circle().strokeBorder(
-                                    LinearGradient(colors: [isActive ? .cyan.opacity(0.9) : .white.opacity(0.23), .white.opacity(0.04), .cyan.opacity(0.35)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                                    lineWidth: 1.2)
-                                Circle().strokeBorder(.white.opacity(isActive ? 0.14 : 0.045), lineWidth: 1)
-                                    .padding(9)
-                                Image(systemName: "mic.fill")
-                                    .font(.system(size: diameter * 0.17, weight: .light))
-                                    .foregroundStyle(.white.opacity(0.72))
-                                    .opacity(1 - visibility)
-                                    .scaleEffect(1 - 0.25 * visibility)
-                                Image(systemName: "stop.fill")
-                                    .font(.system(size: diameter * 0.16, weight: .light))
-                                    .foregroundStyle(.white.opacity(0.94))
-                                    .opacity(visibility)
-                                    .scaleEffect(0.75 + 0.25 * visibility)
-                            }
-                            .frame(width: diameter, height: diameter)
-                            .shadow(color: .cyan.opacity(isActive ? 0.22 : 0.035), radius: isActive ? 32 : 14)
-                            .contentShape(Circle())
-                        }
-                        .buttonStyle(OrbPressStyle())
-                        .accessibilityLabel(isActive ? "Выключить Элис" : "Включить Элис")
-                        .accessibilityHint("Начать или завершить голосовой разговор")
-                        .accessibilityValue(assistant.phase.label)
+                            .animation(.easeOut(duration: 0.16), value: assistant.level)
+                            .animation(.easeInOut(duration: 0.35), value: assistant.phase)
                     }
-                    .animation(.easeInOut(duration: 0.35), value: isActive)
+                    .frame(width: diameter * 2.08, height: diameter * 2.08)
+                    .scaleEffect(CGFloat(0.58 + 0.42 * visibility))
+                    .opacity(visibility)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                        assistant.orbTapped()
+                    } label: {
+                        OrbCore(diameter: diameter, active: visibility, level: assistant.level)
+                            .frame(width: diameter, height: diameter)
+                            .scaleEffect(CGFloat(1 + 0.032 * visibility))
+                            .shadow(color: .cyan.opacity(0.12 + 0.24 * visibility), radius: 24 + 16 * visibility)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(OrbPressStyle(reduceMotion: reduceMotion))
+                    .accessibilityLabel(assistant.phase == .speaking ? "Прервать речь" : (assistant.isActive ? "Выключить Элис" : "Включить Элис"))
+                    .accessibilityHint("Начать или завершить голосовой разговор")
+                    .accessibilityValue(assistant.phase.label)
                 }
                 VStack {
-                    Spacer()
-                    if let message = assistant.message {
-                        Text(message)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Color.white.opacity(0.65))
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 32)
-                            .padding(.bottom, 30)
-                            .accessibilityAddTraits(.updatesFrequently)
+                    HStack {
+                        Spacer()
+                        Button {
+                            assistant.stop()
+                            settings = true
+                        } label: {
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 20, weight: .regular))
+                                .foregroundStyle(.white.opacity(0.72))
+                                .frame(width: 48, height: 48)
+                                .background(.white.opacity(0.045), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Настройки и разрешения")
+                        .disabled(assistant.phase == .preparing)
+                        .opacity(assistant.phase == .preparing ? 0.35 : 1)
                     }
+                    .padding(.horizontal, 22)
+                    .padding(.top, 16)
+                    Spacer()
+                    VStack(spacing: 12) {
+                        if let loading = assistant.loading {
+                            VStack(alignment: .leading, spacing: 11) {
+                                HStack {
+                                    Text(loading.title).font(.system(size: 15, weight: .semibold))
+                                    Spacer()
+                                    if let fraction = loading.fraction {
+                                        Text("\(Int((fraction * 100).rounded()))%")
+                                            .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(.cyan)
+                                    }
+                                }
+                                if let fraction = loading.fraction {
+                                    ProgressView(value: fraction).tint(.cyan)
+                                        .animation(.linear(duration: 0.18), value: fraction)
+                                } else {
+                                    ProgressView().tint(.cyan).frame(maxWidth: .infinity)
+                                }
+                                if let detail = loading.detail {
+                                    Text(detail).font(.system(size: 13)).foregroundStyle(.white.opacity(0.55))
+                                }
+                            }
+                            .padding(18)
+                            .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 18))
+                            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.10)))
+                            .padding(.horizontal, 30)
+                        } else {
+                            Text(assistant.isActive ? assistant.phase.label : "Элис")
+                                .font(.system(size: 19, weight: .medium, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.84))
+                            if let message = assistant.message {
+                                Text(message).font(.system(size: 14))
+                                    .foregroundStyle(.white.opacity(0.65))
+                                    .multilineTextAlignment(.center).lineLimit(4)
+                                    .padding(.horizontal, 26)
+                            }
+                        }
+                    }
+                    .padding(.bottom, 34)
+                    .accessibilityAddTraits(.updatesFrequently)
+                    .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
+                .animation(.easeInOut(duration: 0.22), value: assistant.phase)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
+        .sheet(isPresented: $settings) { PermissionScreen(assistant: assistant) }
         .task(id: assistant.isActive) {
             if assistant.isActive {
                 if !wavesVisible { startedAt = Date() }
                 wavesVisible = true
-                withAnimation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.88)) {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.48, dampingFraction: 0.84)) {
                     visibility = 1
                 }
             } else {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.36)) {
-                    visibility = 0
-                }
+                withAnimation(.easeInOut(duration: reduceMotion ? 0.15 : 0.36)) { visibility = 0 }
                 try? await Task.sleep(nanoseconds: 420_000_000)
-                if !Task.isCancelled { wavesVisible = false }
+                if !Task.isCancelled && !assistant.isActive { wavesVisible = false }
             }
         }
     }
 }
 
-private struct OrbPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.91 : 1)
-            .animation(.spring(response: 0.24, dampingFraction: 0.72), value: configuration.isPressed)
+// A luminous, icon-free glass sphere: separate light, depth and refraction layers.
+private struct OrbCore: View {
+    let diameter: CGFloat
+    let active: Double
+    let level: Double
+    var body: some View {
+        ZStack {
+            Circle().fill(RadialGradient(colors: [
+                Color(red: 0.10, green: 0.24, blue: 0.40),
+                Color(red: 0.045, green: 0.09, blue: 0.20),
+                Color(red: 0.012, green: 0.027, blue: 0.075)
+            ], center: .topLeading, startRadius: 0, endRadius: diameter * 0.87))
+            Circle().fill(RadialGradient(colors: [
+                Color(red: 0.18, green: 0.84, blue: 0.93).opacity(0.72 + active * 0.25),
+                Color(red: 0.095, green: 0.43, blue: 0.78).opacity(0.30 + active * 0.30),
+                .clear
+            ], center: UnitPoint(x: 0.25, y: 0.27), startRadius: 1, endRadius: diameter * 0.63))
+            Circle().fill(RadialGradient(colors: [
+                Color(red: 0.67, green: 0.20, blue: 0.91).opacity(0.40 + active * 0.25),
+                .clear
+            ], center: UnitPoint(x: 0.82, y: 0.80), startRadius: 0, endRadius: diameter * 0.61))
+            Circle().fill(RadialGradient(colors: [
+                .white.opacity(0.76 + active * 0.20), Color.cyan.opacity(0.16), .clear
+            ], center: UnitPoint(x: 0.34, y: 0.20), startRadius: 0, endRadius: diameter * 0.27))
+            Canvas { context, size in
+                let cx = size.width / 2, cy = size.height / 2
+                for index in 0..<4 {
+                    let i = CGFloat(index)
+                    var path = Path()
+                    path.addEllipse(in: CGRect(x: cx - size.width * (0.50 - i * 0.043),
+                                               y: cy - size.height * (0.18 + i * 0.035),
+                                               width: size.width * (1 - i * 0.086),
+                                               height: size.height * (0.36 + i * 0.07)))
+                    var layer = context
+                    layer.translateBy(x: cx, y: cy)
+                    layer.rotate(by: .degrees(-27 + Double(index) * 17))
+                    layer.translateBy(x: -cx, y: -cy)
+                    layer.stroke(path, with: .linearGradient(Gradient(colors: [
+                        .white.opacity(0.12 + active * 0.25), .cyan.opacity(0.31 + active * 0.22), .purple.opacity(0.12)
+                    ]), startPoint: .init(x: 0, y: 0), endPoint: .init(x: size.width, y: size.height)),
+                                 lineWidth: 0.9 + CGFloat(active) * 0.5)
+                }
+            }.clipShape(Circle()).opacity(0.65 + active * 0.35)
+            Circle().strokeBorder(AngularGradient(colors: [.white.opacity(0.55), .cyan.opacity(0.84), .blue.opacity(0.20), .purple.opacity(0.78), .white.opacity(0.55)], center: .center, startAngle: .degrees(-105), endAngle: .degrees(255)), lineWidth: 1.4)
+            Circle().strokeBorder(.white.opacity(0.09), lineWidth: 1).padding(5)
+        }
+        .brightness(active * 0.05 + level * 0.025)
     }
 }
+
+private struct OrbPressStyle: ButtonStyle {
+    let reduceMotion: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.91 : 1)
+            .animation(.spring(response: 0.30, dampingFraction: 0.77), value: configuration.isPressed)
+    }
+}
+
 private struct WaveField: View, Animatable {
     let t: Double
     let diameter: CGFloat
     var level: Double
     var processing: Double
+
     var animatableData: AnimatablePair<Double, Double> {
         get { AnimatablePair(level, processing) }
         set { level = newValue.first; processing = newValue.second }
     }
+
     var body: some View {
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let power = max(0.0, min(1.0, level))
-            let amplitude = 0.035 + power * 0.105 + processing * 0.025
+            let thought = max(0.0, min(1.0, processing))
+            let amplitude = 0.032 + power * 0.098 + thought * 0.018
             for layer in 0..<4 {
                 let l = Double(layer)
-                let radius = Double(diameter) * (0.53 + l * 0.083)
-                let speed = 0.85
+                let radius = Double(diameter) * (0.55 + l * 0.085)
+                // Never multiply wall-clock time by a state-dependent frequency.
+                // All waves use a stable phase and interpolate only their amplitude.
+                let aPhase = t * 1.05 + l * 0.58
                 var path = Path()
-                for i in 0...200 {
-                    let a = Double(i) / 200 * .pi * 2
-                    let wave = sin(a * (4 + l) + t * speed + l * 1.1) * 0.56
-                        + sin(a * 2 - t * 1.13 + l) * 0.28
-                        + sin(a * 9 + t * 0.7 - l) * 0.16
+                for i in 0...256 {
+                    let a = Double(i) / 256 * .pi * 2
+                    let wave = sin(a * (4 + l) + aPhase) * 0.56
+                        + sin(a * 2 - t * 0.85 + l * 0.8) * 0.28
+                        + sin(a * 7 + t * 0.60 - l) * 0.16
                     let r = radius * (1 + amplitude * wave)
                     let p = CGPoint(x: center.x + CGFloat(cos(a) * r), y: center.y + CGFloat(sin(a) * r))
                     if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
                 }
                 path.closeSubpath()
-                let tint = layer.isMultiple(of: 2) ? Color(red: 0.22, green: 0.89, blue: 0.81) : Color(red: 0.31, green: 0.63, blue: 1)
-                let opacity = (0.65 - l * 0.13) * (0.62 + power * 0.38)
-                context.stroke(path, with: .color(tint.opacity(opacity)), lineWidth: CGFloat(1.5 - l * 0.18))
+                let tint = layer.isMultiple(of: 2)
+                    ? Color(red: 0.22, green: 0.89, blue: 0.81)
+                    : Color(red: 0.31, green: 0.63, blue: 1)
+                let opacity = (0.70 - l * 0.15) * (0.70 + power * 0.30)
+                context.stroke(path, with: .color(tint.opacity(opacity)),
+                               style: StrokeStyle(lineWidth: CGFloat(1.75 - l * 0.20), lineCap: .round, lineJoin: .round))
             }
         }
     }
