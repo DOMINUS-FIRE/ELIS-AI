@@ -140,15 +140,29 @@ private struct OrbControl: View {
     let reduceMotion: Bool
     let action: () -> Void
 
+    private func pulseScale(at time: Double) -> CGFloat {
+        let phase: Double = time * 1.45
+        let breathe: Double = sin(phase) * 0.022
+        let activation: Double = active * 0.032
+        let response: Double = level * 0.035
+        let baseline: Double = 1.0 + activation
+        let animated: Double = baseline + breathe
+        return CGFloat(animated + response)
+    }
+
+    private var glowRadius: CGFloat {
+        CGFloat(24.0 + 16.0 * active)
+    }
+
     var body: some View {
         Button(action: action) {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { ctx in
                 let t: Double = reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate
-                let scale: CGFloat = CGFloat(1.0 + 0.032 * active + 0.022 * sin(t * 1.45) + 0.035 * level)
+                let scale = pulseScale(at: t)
                 OrbCore(diameter: diameter, active: active, level: level, t: t)
                     .frame(width: diameter, height: diameter)
                     .scaleEffect(scale)
-                    .shadow(color: Color.cyan.opacity(0.12 + 0.24 * active), radius: 24 + 16 * active)
+                    .shadow(color: Color.cyan.opacity(0.12 + 0.24 * active), radius: glowRadius)
                     .contentShape(Circle())
             }
         }
