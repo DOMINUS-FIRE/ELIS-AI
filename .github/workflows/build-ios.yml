@@ -13,7 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -24,8 +24,27 @@ jobs:
           xcodebuild -version
       - name: Test tool protocol
         run: bash tools/test-routing.sh
-      - name: Prepare and compile
-        run: bash tools/build-unsigned-ipa.sh
+      - name: Cache pinned packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            Vendor
+            Frameworks/llama.xcframework
+            build/SourcePackages
+          key: elis-ios-deps-${{ runner.arch }}-${{ hashFiles('project.yml', 'tools/prepare-vendor.sh', 'tools/prepare-mac.sh') }}
+      - name: Prepare project and pinned dependencies
+        timeout-minutes: 18
+        run: bash tools/prepare-mac.sh
+      - name: Resolve Swift packages
+        timeout-minutes: 15
+        run: |
+          git config --global http.lowSpeedLimit 1024
+          git config --global http.lowSpeedTime 60
+          xcodebuild -resolvePackageDependencies -project ELISMobile.xcodeproj -scheme ELISMobile \
+            -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" -scmProvider system
+      - name: Compile and package IPA
+        timeout-minutes: 22
+        run: bash tools/build-unsigned-ipa.sh --prepared
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:

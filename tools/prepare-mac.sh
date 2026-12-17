@@ -12,12 +12,13 @@ if ! command -v xcodegen >/dev/null; then
   fi
   brew install xcodegen
 fi
+bash tools/prepare-vendor.sh
 TAG="b13359"
 if [[ ! -f "Frameworks/llama.xcframework/Info.plist" ]]; then
   mkdir -p Frameworks
   TEMP="$(mktemp -d)"
   trap 'rm -rf "$TEMP"' EXIT
-  curl -fL --retry 3 "https://github.com/ggml-org/llama.cpp/releases/download/${TAG}/llama-${TAG}-xcframework.zip" -o "$TEMP/llama.zip"
+  curl -fL --connect-timeout 20 --max-time 180 --retry 3 --retry-max-time 360 "https://github.com/ggml-org/llama.cpp/releases/download/${TAG}/llama-${TAG}-xcframework.zip" -o "$TEMP/llama.zip"
   unzip -q "$TEMP/llama.zip" -d "$TEMP/extracted"
   FRAMEWORK="$(find "$TEMP/extracted" -type d -name llama.xcframework -print -quit)"
   [[ -n "$FRAMEWORK" ]] || { echo "llama.xcframework not found in release"; exit 1; }

@@ -3,3 +3,4 @@ Frameworks/
 ELISMobile.xcodeproj/
 .DS_Store
 *.xcuserstate
+Vendor/
