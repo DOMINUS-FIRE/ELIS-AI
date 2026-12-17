@@ -29,6 +29,6 @@ jobs:
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: ELIS-Mobile-v0.1.7-unsigned
-          path: build/ELIS-Mobile-v0.1.7-unsigned.ipa
+          name: ELIS-Mobile-v0.1.8-unsigned
+          path: build/ELIS-Mobile-v0.1.8-unsigned.ipa
           if-no-files-found: error

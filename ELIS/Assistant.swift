@@ -277,7 +277,7 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                 DiagnosticLog.shared.add("asr", recognized.detail)
                 let trimmed = recognized.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 let lower = DeviceTools.clean(trimmed)
-                if trimmed.isEmpty || ["музыка", "продолжение следует", "субтитры", "спасибо за просмотр", "конец субтитров"].contains(lower) {
+                if trimmed.isEmpty || ["blank audio", "no speech", "silence", "audio", "музыка", "продолжение следует", "субтитры", "спасибо за просмотр", "конец субтитров"].contains(lower) {
                     try self.listen(); return
                 }
                 self.lastHeard = String(trimmed.prefix(160))
@@ -300,12 +300,28 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                     try self.check(ticket)
                     self.message = results.isEmpty ? "Думаю…" : "Обрабатываю полученные данные…"
                     let decisionStarted = Date()
-                    let decision = try await self.brain.decide(trimmed, history: self.history,
-                        personal: self.personalMemory.prompt, results: results, final: step == 3 || forceFinal)
+                    let decision: ModelDecision?
+                    do {
+                        decision = try await self.brain.decide(trimmed, history: self.history,
+                            personal: self.personalMemory.prompt, results: results, final: step == 3 || forceFinal)
+                    } catch {
+                        try self.check(ticket)
+                        if !results.isEmpty { break }
+                        throw error
+                    }
                     try self.check(ticket)
                     DiagnosticLog.shared.add("model-decision", self.actualBrain.label + String(format: " · %.2fs", Date().timeIntervalSince(decisionStarted)))
                     if let response = decision?.answer { draft = response; break }
-                    guard let call = decision?.call, step < 3, !forceFinal else { break }
+                    guard var call = decision?.call, step < 3, !forceFinal else { break }
+                    if [.timer, .alarm_after].contains(call.tool), let duration = ArgumentGuard.explicitDuration(trimmed), duration != call.n {
+                        DiagnosticLog.shared.add("argument-corrected", "duration: \(call.n ?? 0) → \(duration) sec")
+                        call.n = duration
+                    }
+                    if call.tool == .weather, let name = call.arg, !name.isEmpty, name != "@previous",
+                        !ArgumentGuard.namedPlaceMentioned(name, in: trimmed) {
+                        DiagnosticLog.shared.add("argument-corrected", "Убрала неподтверждённый город из запроса погоды")
+                        call.arg = ""
+                    }
                     guard call.valid else { break }
                     if seen.contains(call) {
                         DiagnosticLog.shared.add("tool", "Повтор заблокирован: " + call.tool.rawValue)
@@ -321,6 +337,10 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                     try self.check(ticket)
                     results.append(result)
                     DiagnosticLog.shared.add("tool-result", call.tool.rawValue + String(format: " · %.2fs · ", Date().timeIntervalSince(toolStarted)) + (call.tool.privateData ? "[личные данные скрыты]" : result.content))
+                    if call.tool.changesDevice {
+                        draft = result.content
+                        break
+                    }
                     // An action may have succeeded even if the model fails to
                     // generate its final reply; the actual OS result stays authoritative.
                 }
@@ -330,7 +350,7 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                     rawAnswer = actual
                 }
                 let answer = RussianSpeech.feminine(rawAnswer)
-                let privateResult = results.contains { $0.call.tool.privateData }
+                let privateResult = results.contains { $0.call.tool.privateData } || self.history.suffix(6).contains { $0.privateResult == true }
                 DiagnosticLog.shared.add("route", "Qwen → " + results.map { $0.call.tool.rawValue }.joined(separator: ", ") + String(format: " · %.2fs", Date().timeIntervalSince(started)))
                 self.history.append(DialogueTurn(user: trimmed, assistant: answer, privateResult: privateResult))
                 self.history = Array(self.history.suffix(24))

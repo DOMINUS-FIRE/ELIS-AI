@@ -10,7 +10,7 @@ struct DialogueTurn: Codable {
 actor LocalBrain {
     private var model: OpaquePointer?
     private var context: OpaquePointer?
-    private let contextLength = 3072
+    private let contextLength = ProcessInfo.processInfo.physicalMemory >= 10_000_000_000 ? 4096 : 3072
     private var loadedPath: String?
 
     private var backendReady = false
@@ -70,7 +70,7 @@ actor LocalBrain {
         for item in results {
             let callJSON = (try? JSONEncoder().encode(item.call)).flatMap { String(data: $0, encoding: .utf8) } ?? item.call.tool.rawValue
             result += "<|im_start|>assistant\n" + clean(callJSON) + "<|im_end|>\n"
-            result += "<|im_start|>user\n<tool_response>\n" + clean(String(item.content.prefix(1000))) + "\n</tool_response><|im_end|>\n"
+            result += "<|im_start|>user\n<tool_response>\n" + clean(String(item.content.prefix(1800))) + "\n</tool_response><|im_end|>\n"
         }
         return result + "<|im_start|>assistant\n<think>\n\n</think>\n\n"
     }
@@ -117,7 +117,7 @@ actor LocalBrain {
             throw ELISFailure.message("Не удалось запустить генерацию.")
         }
         defer { llama_sampler_free(sampler) }
-        let grammar = final ? ToolProtocol.grammar.replacingOccurrences(of: "(answer | weather | simple | named | offset | relative | alarm | cancel)", with: "answer") : ToolProtocol.grammar
+        let grammar = final ? ToolProtocol.grammar.replacingOccurrences(of: "(answer | weather | simple | named | offset | relative | alarm | cancel | numeric | compose | event)", with: "answer") : ToolProtocol.grammar
         guard let constrained = grammar.withCString({ g in "root".withCString { root in llama_sampler_init_grammar(vocab, g, root) } }) else {
             throw ELISFailure.message("Не удалось подготовить протокол инструментов.")
         }

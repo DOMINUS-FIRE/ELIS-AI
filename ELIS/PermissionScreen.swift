@@ -14,6 +14,8 @@ struct PermissionScreen: View {
     @ObservedObject private var diagnostics = DiagnosticLog.shared
     @State private var logURL: URL?
     @State private var logError = ""
+    @AppStorage(AlarmService.soundKey) private var alarmSound = "system"
+    @State private var requestingMore = false
     @State private var permissionMessage = ""
     @State private var confirmClear = false
     var body: some View {
@@ -46,6 +48,11 @@ struct PermissionScreen: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Будильники и таймеры") {
+                    Picker("Мелодия новых будильников", selection: $alarmSound) {
+                        Text("Системная").tag("system")
+                        Text("Мелодия Элис").tag("chime")
+                        Text("Яркая").tag("bright")
+                    }
                     Button("Разрешить звуковые сигналы") { Task { await AlarmService.shared.requestAtLaunch() } }
                     Text("«Поставь будильник на семь утра», «Таймер на пять минут», «Отмени таймер». Сигнал планируется в iOS и не требует открытого приложения.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -70,6 +77,24 @@ struct PermissionScreen: View {
                     Button("Очистить память и историю", role: .destructive) { confirmClear = true }
                 }
                 Section("Доступ к iPhone") {
+                    Button("Запросить все дополнительные разрешения") {
+                        guard !requestingMore else { return }
+                        requestingMore = true
+                        Task {
+                            await assistant.device.requestExtendedPermissions(shouldContinue: { true })
+                            requestingMore = false
+                            permissionMessage = "Запросы завершены. Отказанные разрешения можно изменить в настройках iOS."
+                        }
+                    }.disabled(requestingMore)
+                    Button("Камера") { Task { permissionMessage = await assistant.device.extended.authorizeCamera() ? "Камера доступна." : "Камера не разрешена." } }
+                    Button("Фотографии") { Task { permissionMessage = await assistant.device.extended.authorizePhotos() ? "Фото доступны полностью или частично." : "Фото не разрешены." } }
+                    Button("Движение и шаги") { Task { permissionMessage = await assistant.device.extended.authorizeMotion() ? "Шагомер доступен." : "Шагомер недоступен." } }
+                    Button("Музыка и медиатека") { Task { permissionMessage = await assistant.device.extended.authorizeMusic() ? "Медиатека доступна." : "Медиатека не разрешена." } }
+                    Button("Распознавание речи Apple") { Task { permissionMessage = await assistant.device.extended.authorizeSpeech() ? "Apple Speech разрешён. Используется только локальное распознавание при доступности." : "Apple Speech не разрешён." } }
+                    Button("Bluetooth") { Task { permissionMessage = await assistant.device.extended.authorizeBluetooth() ? "Bluetooth разрешён." : "Bluetooth не разрешён." } }
+                    Button("Локальная сеть") { Task { permissionMessage = await assistant.device.extended.localDevices() } }
+                    Text("Файлы выбираются в системном окне. Звонки и отправка сообщений требуют подтверждения iOS. HealthKit и HomeKit требуют подходящей подписи и не запрашиваются в этой сборке.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Button { assistant.device.location.ask(); permissionMessage = "Геопозиция запрашивается через iOS. Погода использует приблизительные координаты." } label: {
                         Label("Геопозиция и погода", systemImage: "location")
                     }
@@ -93,7 +118,7 @@ struct PermissionScreen: View {
                     Text("Qwen сама выбирает инструмент по смыслу, без фиксированных формулировок. Погода и открытие поиска используют интернет. Данные контактов и календаря обрабатываются локально, в сохранённую историю и лог ответы с ними не попадают.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Section { Text("ELIS Mobile 0.1.7").font(.footnote).foregroundStyle(.secondary) }
+                Section { Text("ELIS Mobile 0.1.8").font(.footnote).foregroundStyle(.secondary) }
             }
             .confirmationDialog("Удалить сохранённые сведения и историю?", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("Очистить", role: .destructive) { assistant.clearPersonalMemory() }

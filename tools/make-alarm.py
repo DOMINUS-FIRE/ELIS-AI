@@ -1,5 +1,6 @@
 import math, struct, wave, sys
 rate=22050
+bright=len(sys.argv)>2 and sys.argv[2]=="bright"
 with wave.open(sys.argv[1],'wb') as w:
     w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
     out=bytearray()
@@ -10,6 +11,7 @@ with wave.open(sys.argv[1],'wb') as w:
             local=pulse%0.4
             if local<0.24:
                 e=min(1,local/0.018)*math.exp(-local*3.0)*min(1,(0.24-local)/0.03)
-                sample=(math.sin(2*math.pi*740*t)+0.4*math.sin(2*math.pi*1110*t)+0.18*math.sin(2*math.pi*1480*t))*0.49*e
+                base=1040 if bright else 740
+                sample=(math.sin(2*math.pi*base*t)+0.4*math.sin(2*math.pi*base*1.5*t)+0.18*math.sin(2*math.pi*base*2*t))*(0.62 if bright else 0.49)*e
         out+=struct.pack('<h', int(max(-1,min(1,sample))*32767))
     w.writeframes(out)

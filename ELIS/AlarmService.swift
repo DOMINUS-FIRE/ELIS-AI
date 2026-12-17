@@ -20,6 +20,15 @@ final class AlarmService {
         let systemAlarm: Bool
     }
     private let key = "elis.alarms.v1"
+    static let soundKey = "elis.alarm.sound.v1"
+    private var soundChoice: String { UserDefaults.standard.string(forKey: Self.soundKey) ?? "system" }
+    private var soundFile: String { soundChoice == "bright" ? "ELISAlarmBright.wav" : "ELISAlarm.wav" }
+    func selectSound(_ choice: String) -> String {
+        guard ["system", "chime", "bright"].contains(choice) else { return "Выбери системный звук, мелодию или яркий сигнал." }
+        UserDefaults.standard.set(choice, forKey: Self.soundKey)
+        let names = ["system":"системный звук", "chime":"мелодию Элис", "bright":"яркий сигнал"]
+        return "Выбрала " + (names[choice] ?? choice) + " для новых будильников. Их громкость регулирует iOS."
+    }
     private var entries: [Entry] = []
 
     init() {
@@ -68,7 +77,7 @@ final class AlarmService {
             let attributes = AlarmAttributes<ELISAlarmMetadata>(
                 presentation: AlarmPresentation(alert: alert), metadata: ELISAlarmMetadata(), tintColor: .cyan)
             let configuration = AlarmManager.AlarmConfiguration<ELISAlarmMetadata>(
-                schedule: .fixed(date), attributes: attributes, sound: .default)
+                schedule: .fixed(date), attributes: attributes, sound: soundChoice == "system" ? .default : .named(soundFile))
             _ = try await manager.schedule(id: id, configuration: configuration)
             return true
         }
@@ -85,7 +94,7 @@ final class AlarmService {
         let content = UNMutableNotificationContent()
         content.title = timer ? "Элис · Таймер" : "Элис · Будильник"
         content.body = timer ? "Время вышло!" : "Пора вставать."
-        content.sound = UNNotificationSound(named: UNNotificationSoundName("ELISAlarm.wav"))
+        content.sound = soundChoice == "system" ? .default : UNNotificationSound(named: UNNotificationSoundName(soundFile))
         content.userInfo = ["elisAlarm": true]
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, interval), repeats: false)
         try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id.uuidString, content: content, trigger: trigger))
@@ -93,8 +102,40 @@ final class AlarmService {
 
     private func format(_ date: Date) -> String {
         let f = DateFormatter(); f.locale = .init(identifier: "ru_RU")
-        f.dateFormat = "d MMMM, HH:mm"
+        f.dateFormat = "d MMMM, HH:mm:ss"
         return f.string(from: date)
+    }
+
+    private func create(date: Date, timer: Bool) async throws -> Entry {
+        try Task.checkCancellation()
+        let id = UUID()
+        let system = (try? await scheduleSystem(id: id, at: date, timer: timer)) == true
+        if !system { try await scheduleNotification(id: id, at: date, timer: timer) }
+        let entry = Entry(id: id, date: date, timer: timer, systemAlarm: system)
+        entries.append(entry); persist()
+        return entry
+    }
+    private func remove(_ item: Entry) -> Bool {
+        if item.systemAlarm {
+            #if canImport(AlarmKit)
+            if #available(iOS 26.0, *) {
+                do { try AlarmManager.shared.cancel(id: item.id) } catch { if item.date > Date() { return false } }
+            }
+            #endif
+        }
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [item.id.uuidString])
+        center.removeDeliveredNotifications(withIdentifiers: [item.id.uuidString])
+        entries.removeAll { $0.id == item.id }; persist()
+        return true
+    }
+    func moveLast(_ command: AlarmCommand) async -> String {
+        guard let old = entries.last(where: { !$0.timer && $0.date > Date() }) else { return "Нет активного будильника для переноса." }
+        guard let date = command.date(), date > Date() else { return "Указанное время уже прошло." }
+        do {
+            _ = try await create(date: date, timer: false)
+            return remove(old) ? "Перенесла будильник на " + format(date) + "." : "Новый будильник поставлен, но прежний отменить не удалось. Проверь список."
+        } catch { return "Не удалось перенести будильник: " + error.localizedDescription }
     }
 
     func handle(_ command: AlarmCommand, scope: String = "any", all: Bool = false) async -> String {
@@ -110,33 +151,17 @@ final class AlarmService {
             var matches = entries.filter { (!timerOnly || $0.timer) && (!alarmOnly || !$0.timer) }
             if !all { matches = Array(matches.sorted { $0.date < $1.date }.suffix(1)) }
             guard !matches.isEmpty else { return "Не нашла такой будильник или таймер." }
-            var canceled = [UUID]()
-            for item in matches {
-                if item.systemAlarm {
-                    #if canImport(AlarmKit)
-                    if #available(iOS 26.0, *) {
-                        do { try AlarmManager.shared.cancel(id: item.id) } catch { if item.date > Date() { continue } }
-                    }
-                    #endif
-                }
-                let center = UNUserNotificationCenter.current()
-                center.removePendingNotificationRequests(withIdentifiers: [item.id.uuidString])
-                center.removeDeliveredNotifications(withIdentifiers: [item.id.uuidString])
-                canceled.append(item.id)
-            }
-            entries.removeAll { canceled.contains($0.id) }; persist()
+            let canceled = matches.filter { remove($0) }
             return canceled.isEmpty ? "Не удалось отменить сигнал." : "Отменила сигнал."
         case .schedule, .clock:
             guard let date = command.date(), date > Date() else { return "Это время уже прошло. Назови другое." }
-            let id = UUID()
             let timer = command.isTimer
             do {
-                try Task.checkCancellation()
-                let system = (try? await scheduleSystem(id: id, at: date, timer: timer)) == true
-                if !system { try await scheduleNotification(id: id, at: date, timer: timer) }
-                entries.append(Entry(id: id, date: date, timer: timer, systemAlarm: system)); persist()
+                let item = try await create(date: date, timer: timer)
                 let prefix = timer ? "Запустила таймер. Сигнал в " : "Поставила будильник на "
-                return prefix + format(date) + "." + (system ? "" : " Сработает уведомление со звуком, если он разрешён в iOS.")
+                let relative: String
+                if case .schedule(let seconds, _) = command { relative = " Через \(Int(seconds)) сек." } else { relative = "" }
+                return prefix + format(date) + "." + relative + (item.systemAlarm ? "" : " Сработает уведомление со звуком, если он разрешён в iOS.")
             } catch { return "Не смогла поставить сигнал. " + error.localizedDescription }
         }
     }

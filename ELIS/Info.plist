@@ -13,11 +13,19 @@
   <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
   <key>LSRequiresIPhoneOS</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>Элис слушает тебя, только когда ты включаешь голосовой диалог.</string>
-  <key>NSLocationWhenInUseUsageDescription</key><string>Элис определяет приблизительное местоположение для погоды и ответа на вопрос о городе. Координаты используются только по запросу.</string>
-  <key>NSCalendarsFullAccessUsageDescription</key><string>Элис читает события календаря, когда ты спрашиваешь о расписании.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>Элис определяет местоположение для погоды, адреса и пеших маршрутов по твоей просьбе. Для погоды передаются только приблизительные координаты.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Элис читает расписание и создаёт события по твоей команде.</string>
   <key>NSRemindersFullAccessUsageDescription</key><string>Элис читает и добавляет напоминания по твоей команде.</string>
   <key>NSContactsUsageDescription</key><string>Элис ищет контакты по имени, только когда ты просишь.</string>
   <key>NSAlarmKitUsageDescription</key><string>Элис ставит будильники и таймеры по твоей голосовой команде.</string>
+  <key>NSCameraUsageDescription</key><string>Элис открывает камеру для выбранного тобой снимка и локального чтения текста.</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>Элис читает доступные фотографии по твоей просьбе; можно разрешить только выбранные.</string>
+  <key>NSMotionUsageDescription</key><string>Элис сообщает шаги и пройденное расстояние по твоей просьбе.</string>
+  <key>NSAppleMusicUsageDescription</key><string>Элис ищет и управляет музыкой в доступной медиатеке.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Элис ищет ближайшие совместимые Bluetooth-устройства по твоей просьбе.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Элис ищет другие устройства ELIS в локальной сети для связи с ними.</string>
+  <key>NSBonjourServices</key><array><string>_elis._tcp</string></array>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Элис может использовать встроенное локальное распознавание Apple как запасной вариант.</string>
   <key>UILaunchScreen</key><dict><key>UIColorName</key><string>LaunchBackground</string><key>UIImageName</key><string>LaunchMark</string><key>UIImageRespectsSafeAreaInsets</key><true/></dict>
   <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
   <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>

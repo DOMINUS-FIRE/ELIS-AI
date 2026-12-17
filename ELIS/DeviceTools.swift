@@ -4,6 +4,12 @@ import EventKit
 import Contacts
 import UIKit
 import AVFoundation
+import MapKit
+import Photos
+import CoreMotion
+import CoreBluetooth
+import MediaPlayer
+import Speech
 
 @MainActor
 final class LocationAccess: NSObject, CLLocationManagerDelegate {
@@ -29,7 +35,8 @@ final class LocationAccess: NSObject, CLLocationManagerDelegate {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
     }
-    func current() async throws -> CLLocation {
+    func current(precise: Bool = false) async throws -> CLLocation {
+        manager.desiredAccuracy = precise ? kCLLocationAccuracyBest : kCLLocationAccuracyKilometer
         guard waiting == nil else { throw ELISFailure.message("Геопозиция уже определяется.") }
         guard status != .denied && status != .restricted else {
             throw ELISFailure.message("Разреши геопозицию Элис в настройках iPhone.")
@@ -73,6 +80,7 @@ final class LocationAccess: NSObject, CLLocationManagerDelegate {
 final class DeviceTools {
     let location = LocationAccess()
     private let events = EKEventStore()
+    let extended = ExtendedDeviceTools()
     private let contacts = CNContactStore()
 
     private var microphoneRequest: Task<Bool, Never>?
@@ -142,6 +150,26 @@ final class DeviceTools {
             request: { [weak self] in _ = await self?.authorizeContacts() })
         guard await ready(shouldContinue) else { return }
         await AlarmService.shared.requestAtLaunch()
+        await requestExtendedPermissions(shouldContinue: shouldContinue)
+    }
+    func requestExtendedPermissions(shouldContinue: @escaping @MainActor () -> Bool) async {
+        guard await ready(shouldContinue) else { return }
+        await boundedPermission(determined: { AVCaptureDevice.authorizationStatus(for: .video) != .notDetermined }, request: { _ = await self.extended.authorizeCamera() })
+        guard await ready(shouldContinue) else { return }
+        await boundedPermission(determined: { PHPhotoLibrary.authorizationStatus(for: .readWrite) != .notDetermined }, request: { _ = await self.extended.authorizePhotos() })
+        guard await ready(shouldContinue) else { return }
+        await boundedPermission(determined: { CMPedometer.authorizationStatus() != .notDetermined || !CMPedometer.isStepCountingAvailable() }, request: { _ = await self.extended.authorizeMotion() })
+        guard await ready(shouldContinue) else { return }
+        await boundedPermission(determined: { MPMediaLibrary.authorizationStatus() != .notDetermined }, request: { _ = await self.extended.authorizeMusic() })
+        guard await ready(shouldContinue) else { return }
+        await boundedPermission(determined: { SFSpeechRecognizer.authorizationStatus() != .notDetermined }, request: { _ = await self.extended.authorizeSpeech() })
+        guard await ready(shouldContinue) else { return }
+        await boundedPermission(determined: { CBManager.authorization != .notDetermined }, request: { _ = await self.extended.authorizeBluetooth() })
+        guard await ready(shouldContinue) else { return }
+        if !UserDefaults.standard.bool(forKey: "elis.localnetwork.requested") {
+            _ = await extended.localDevices()
+            UserDefaults.standard.set(true, forKey: "elis.localnetwork.requested")
+        }
     }
 
     func authorizeCalendar() async -> Bool { (try? await events.requestFullAccessToEvents()) == true }
@@ -190,7 +218,9 @@ final class DeviceTools {
     private func requestJSON<T: Decodable>(_ type: T.Type, host: String, path: String, query: [URLQueryItem]) async throws -> T {
         var url = URLComponents(); url.scheme = "https"; url.host = host; url.path = path; url.queryItems = query
         guard let full = url.url else { throw ELISFailure.message("Не удалось сформировать запрос.") }
-        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: full, timeoutInterval: 12))
+        var request = URLRequest(url: full, timeoutInterval: 12)
+        request.setValue("ELISMobile/0.1.8 (local iOS assistant)", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ELISFailure.message("Сервис временно недоступен.") }
         return try JSONDecoder().decode(type, from: data)
     }
@@ -294,6 +324,78 @@ final class DeviceTools {
         return person.givenName + " " + person.familyName + ". Номер: " + RussianSpeech.digitSequence(phone.value.stringValue)
     }
 
+    private func exactAddress() async throws -> String {
+        let fix = try await location.current(precise: true)
+        guard let mark = try await CLGeocoder().reverseGeocodeLocation(fix).first else { return "Адрес по координатам не найден." }
+        let parts = [mark.country, mark.locality, mark.thoroughfare, mark.subThoroughfare].compactMap { $0 }
+        return "Адрес по GPS: " + parts.joined(separator: ", ") + ". Точность около \(max(0, Int(fix.horizontalAccuracy.rounded()))) метров; адрес может быть приблизительным."
+    }
+    private func nearby(_ query: String, directions: Bool) async throws -> String {
+        let fix = try await location.current(precise: true)
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = query
+        request.region = MKCoordinateRegion(center: fix.coordinate, latitudinalMeters: 12000, longitudinalMeters: 12000)
+        let response = try await MKLocalSearch(request: request).start()
+        let items = response.mapItems.sorted { a,b in
+            (a.placemark.location?.distance(from: fix) ?? .greatestFiniteMagnitude) < (b.placemark.location?.distance(from: fix) ?? .greatestFiniteMagnitude)
+        }
+        guard let destination = items.first else { return "Места по запросу не найдены." }
+        if !directions {
+            return items.prefix(5).map { item in
+                let distance = item.placemark.location.map { Int($0.distance(from: fix).rounded()) } ?? 0
+                return (item.name ?? "Место") + " — " + (item.placemark.title ?? "") + ", примерно \(distance) м по прямой"
+            }.joined(separator: "; ")
+        }
+        let req = MKDirections.Request()
+        req.source = MKMapItem(placemark: MKPlacemark(coordinate: fix.coordinate))
+        req.destination = destination; req.transportType = .walking
+        let paths = try await MKDirections(request: req).calculate()
+        guard let route = paths.routes.first else { return "Пеший маршрут не найден." }
+        let steps = route.steps.filter { !$0.instructions.isEmpty }.prefix(8).map { "\(Int($0.distance.rounded())) м: \($0.instructions)" }.joined(separator: "; ")
+        return "Маршрут пешком до " + (destination.name ?? query) + ", " + (destination.placemark.title ?? "") + ". Расстояние \(Int(route.distance.rounded())) м, примерно \(Int(ceil(route.expectedTravelTime/60))) мин. Первые шаги: " + steps
+    }
+    private struct WikiEnvelope: Decodable {
+        struct WikiPage: Decodable { let title: String; let extract: String?; let index: Int? }
+        struct Query: Decodable { let pages: [String: WikiPage]? }
+        let query: Query?
+    }
+    private func wiki(_ query: String) async throws -> String {
+        let en = query.range(of: "[А-Яа-яЁё]", options: .regularExpression) == nil
+        let host = en ? "en.wikipedia.org" : "ru.wikipedia.org"
+        let answer = try await requestJSON(WikiEnvelope.self, host: host, path: "/w/api.php", query: [
+            .init(name:"action",value:"query"), .init(name:"generator",value:"search"), .init(name:"gsrsearch",value:query),
+            .init(name:"gsrlimit",value:"3"), .init(name:"prop",value:"extracts"), .init(name:"exintro",value:"1"),
+            .init(name:"explaintext",value:"1"), .init(name:"exsentences",value:"3"), .init(name:"format",value:"json")
+        ])
+        let pages = Array(answer.query?.pages?.values ?? Dictionary<String, WikiEnvelope.WikiPage>().values).sorted { ($0.index ?? 999) < ($1.index ?? 999) }
+        let lines = pages.compactMap { page -> String? in
+            guard let text = page.extract, !text.isEmpty else { return nil }
+            return page.title + ": " + String(text.prefix(650))
+        }
+        return lines.isEmpty ? "Не нашла справочные сведения в Википедии. Это не полноценный поисковик." : "Источник: Википедия. " + lines.joined(separator: "\n")
+    }
+    private func numberFor(_ arg: String) async throws -> String {
+        let cleaned = arg.filter { $0.isNumber || $0 == "+" }
+        if arg.range(of: #"^[+0-9 ()-]{3,30}$"#, options: .regularExpression) != nil, cleaned.count >= 3 { return cleaned }
+        guard await authorizeContacts() else { throw ELISFailure.message("Доступ к контактам не разрешён.") }
+        let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactPhoneNumbersKey] as [CNKeyDescriptor]
+        let list = try contacts.unifiedContacts(matching: CNContact.predicateForContacts(matchingName: arg), keysToFetch: keys)
+        guard list.count == 1, let contact = list.first, contact.phoneNumbers.count == 1, let raw = contact.phoneNumbers.first?.value.stringValue else {
+            throw ELISFailure.message("Уточни контакт и нужный номер. Не удалось однозначно определить адресата.")
+        }
+        return raw.filter { $0.isNumber || $0 == "+" }
+    }
+    private func addCalendar(_ call: ToolCall) async throws -> String {
+        guard await authorizeCalendar(), let calendar = events.defaultCalendarForNewEvents else { return "Нет доступа к календарю." }
+        let cal = Calendar.current
+        let base = cal.date(byAdding: .day, value: call.day ?? 0, to: cal.startOfDay(for: Date())) ?? Date()
+        guard let start = cal.date(bySettingHour: call.n ?? 0, minute: call.m ?? 0, second: 0, of: base), start > Date() else { return "Время события уже прошло. Уточни время." }
+        let event = EKEvent(eventStore: events); event.title = call.arg ?? ""; event.calendar = calendar
+        event.startDate = start; event.endDate = start.addingTimeInterval(3600)
+        try Task.checkCancellation(); try events.save(event, span: .thisEvent, commit: true)
+        return "Добавила событие «" + (call.arg ?? "") + "» на " + clock(start, dateStyle: .short, timeStyle: .short) + ", длительность один час."
+    }
+
     // This dispatcher accepts only structured, validated tool calls from Qwen.
     // It never inspects the user's raw phrasing or permits arbitrary iOS APIs.
     func execute(_ call: ToolCall) async -> ToolResult {
@@ -304,6 +406,7 @@ final class DeviceTools {
             switch call.tool {
             case .weather:
                 result = try await weather(city: call.arg ?? "", day: call.n ?? 0)
+            case .address: result = try await exactAddress()
             case .location:
                 let fix = try await location.current()
                 result = "Текущий район: " + (await city(fix)) + "."
@@ -314,6 +417,7 @@ final class DeviceTools {
                 let value = UIDevice.current.batteryLevel
                 result = value < 0 ? "Не удалось определить заряд." : "Заряд айфона: \(RussianSpeech.quantity(Int((value * 100).rounded()), forms: ["процент", "процента", "процентов"]))."
             case .calendar: result = try await agenda(day: call.n ?? 0)
+            case .calendar_add: result = try await addCalendar(call)
             case .reminders: result = try await reminders()
             case .reminder_add:
                 guard await authorizeReminders(), let cal = events.defaultCalendarForNewReminders() else {
@@ -328,6 +432,34 @@ final class DeviceTools {
                 result = await AlarmService.shared.handle(.schedule(seconds: TimeInterval(call.n ?? 0), timer: call.tool == .timer))
             case .alarm_at:
                 result = await AlarmService.shared.handle(.clock(hour: call.n ?? 0, minute: call.m ?? 0, tomorrow: call.day == 1, today: call.day == 0))
+            case .alarm_move:
+                result = await AlarmService.shared.moveLast(.clock(hour: call.n ?? 0, minute: call.m ?? 0, tomorrow: call.day == 1, today: call.day == 0))
+            case .alarm_sound:
+                result = AlarmService.shared.selectSound(call.arg ?? "system")
+            case .nearby: result = try await nearby(call.arg ?? "", directions: false)
+            case .route: result = try await nearby(call.arg ?? "", directions: true)
+            case .web_lookup: result = try await wiki(call.arg ?? "")
+            case .camera_read: result = await extended.cameraRead()
+            case .photo_read: result = await extended.photoRead()
+            case .photo_count: result = await extended.photoCount()
+            case .file_read: result = await extended.fileRead()
+            case .steps: result = await extended.steps()
+            case .bluetooth: result = await extended.bluetoothDevices()
+            case .local_network: result = await extended.localDevices()
+            case .flashlight: result = extended.flashlight(call.n == 1)
+            case .brightness: result = extended.brightness(call.n ?? 50)
+            case .music: result = await extended.music(call.arg ?? "")
+            case .music_play: result = await extended.musicPlay(call.arg ?? "")
+            case .phone_call:
+                let number = try await numberFor(call.arg ?? "")
+                guard let url = URL(string: "tel:" + number), await UIApplication.shared.open(url) else {
+                    return ToolResult(call: call, content: "Не удалось открыть приложение телефона.")
+                }
+                result = "Открыла системный вызов. Подтверди звонок в iOS."
+            case .sms: result = await extended.composeMessage(number: try await numberFor(call.arg ?? ""), text: call.text ?? "")
+            case .mail:
+                guard let address = call.arg, address.contains("@"), !address.contains(where: { $0.isWhitespace }) else { return ToolResult(call: call, content: "Уточни email адрес.") }
+                result = await extended.composeMail(address: address, text: call.text ?? "")
             case .alarm_list:
                 result = await AlarmService.shared.handle(.list)
             case .alarm_cancel:

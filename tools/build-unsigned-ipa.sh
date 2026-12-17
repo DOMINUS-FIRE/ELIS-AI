@@ -35,9 +35,10 @@ python3 tools/make-russian-accent.py "$VOICE_TEMP/accent" "$APP/RussianAccent.sq
 printf '%s\n' 'RUAccent / accentuator, MIT license, https://huggingface.co/ruaccent/accentuator/tree/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855' > "$APP/RussianAccent-Sources.txt"
 curl -fL --retry 3 "https://raw.githubusercontent.com/Den4ikAI/ruaccent/main/LICENSE" -o "$APP/RussianAccent-LICENSE.txt"
 python3 tools/make-alarm.py "$APP/ELISAlarm.wav"
+python3 tools/make-alarm.py "$APP/ELISAlarmBright.wav" bright
 rm -rf build/ipa
 mkdir -p build/ipa/Payload
 ditto "$APP" build/ipa/Payload/ELIS.app
-rm -f build/ELIS-Mobile-v0.1.7-unsigned.ipa
-(cd build/ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../ELIS-Mobile-v0.1.7-unsigned.ipa)
-echo "Unsigned IPA: build/ELIS-Mobile-v0.1.7-unsigned.ipa"
+rm -f build/ELIS-Mobile-v0.1.8-unsigned.ipa
+(cd build/ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../ELIS-Mobile-v0.1.8-unsigned.ipa)
+echo "Unsigned IPA: build/ELIS-Mobile-v0.1.8-unsigned.ipa"

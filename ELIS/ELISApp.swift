@@ -16,6 +16,14 @@ private struct RootScreen: View {
     @Environment(\.scenePhase) private var scene
     @State private var assistant: Assistant?
 
+    private func consumeShortcut() {
+        guard scene == .active, let assistant else { return }
+        let timestamp = UserDefaults.standard.double(forKey: StartELISIntent.activationKey)
+        guard timestamp > 0 else { return }
+        UserDefaults.standard.removeObject(forKey: StartELISIntent.activationKey)
+        if Date().timeIntervalSince1970 - timestamp < 120, !assistant.isActive { assistant.toggle() }
+    }
+
     var body: some View {
         ZStack {
             Color("LaunchBackground").ignoresSafeArea()
@@ -33,10 +41,12 @@ private struct RootScreen: View {
             VoiceProfile.installDefaultIfNeeded()
             let instance = Assistant()
             withAnimation(.easeInOut(duration: 0.42)) { assistant = instance }
+            consumeShortcut()
             instance.requestStartupPermissions()
         }
+        .onReceive(NotificationCenter.default.publisher(for: StartELISIntent.activationNotification)) { _ in consumeShortcut() }
         .onChange(of: scene) { _, value in
-            if value == .active { assistant?.requestStartupPermissions() }
+            if value == .active { consumeShortcut(); assistant?.requestStartupPermissions() }
             if value == .background { assistant?.stop() }
         }
     }

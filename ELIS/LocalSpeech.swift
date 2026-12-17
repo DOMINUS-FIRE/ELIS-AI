@@ -40,7 +40,7 @@ actor LocalSpeech {
         let root = try ModelStore.folder()
         let ram = ProcessInfo.processInfo.physicalMemory
         var models: [(String, String)] = []
-        if choice == .accurate && ram >= 7_000_000_000 && BrainChoice.selection != .smart {
+        if choice == .accurate && ram >= 7_000_000_000 && (BrainChoice.selection != .smart || ram >= 11_500_000_000) {
             models.append(("large-v3-v20240930_turbo_632MB", "WhisperTurbo"))
         }
         if ram >= 5_500_000_000 { models.append(("small_216MB", "WhisperSmall")) }
@@ -117,9 +117,19 @@ actor LocalSpeech {
             let alternative = try await decode(audio, pipe: pipe, language: language == nil ? "ru" : nil)
             if !alternative.text.isEmpty && (candidate.text.isEmpty || alternative.confidence > candidate.confidence + 0.08) { candidate = alternative }
         }
+        let lower = candidate.text.lowercased()
+        let blank = lower.contains("blank_audio") || lower.contains("no_speech") || candidate.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var output = candidate.text
+        var usedApple = false
+        if !interruption && (blank || candidate.confidence < -0.78) {
+            if let apple = await AppleSpeechFallback.recognize(audio, language: language), !apple.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                output = apple; usedApple = true
+            } else if blank || candidate.confidence < -0.95 { output = "" }
+        }
+        if blank && !usedApple { output = "" }
         let detail = String(format: "%@ | lang=%@ | audio=%.2fs | processing=%.2fs | score=%.2f | noSpeech=%.2f | retry=%@",
                             modelName, language ?? "auto", Double(audio.count)/16000, Date().timeIntervalSince(started),
                             candidate.confidence, candidate.noSpeech, retried ? "yes" : "no")
-        return RecognitionReport(text: candidate.text, detail: detail)
+        return RecognitionReport(text: output, detail: detail + (usedApple ? " · Apple on-device" : ""))
     }
 }
