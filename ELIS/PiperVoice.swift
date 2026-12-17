@@ -75,8 +75,9 @@ final class PiperVoice: @unchecked Sendable {
                         configuration.sid = choice.speakerID
                         configuration.numSteps = 6
                         configuration.speed = 1.02
-                        configuration.extra = ["lang": "ru"]
-                        audio = engine.generateWithConfig(text: text, config: configuration, callback: nil, arg: nil)
+                        let lang = VoiceProfile.language(text)
+                        configuration.extra = ["lang": lang]
+                        audio = engine.generateWithConfig(text: lang == "ru" ? RussianAccent.shared.apply(text) : text, config: configuration, callback: nil, arg: nil)
                     } else { audio = engine.generate(text: text, sid: 0, speed: 1.03) }
                     guard audio.audio != nil, audio.n > 0, audio.sampleRate > 0 else {
                         throw ELISFailure.message("Нейроголос не сформировал звук.")

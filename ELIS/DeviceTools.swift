@@ -17,6 +17,15 @@ final class LocationAccess: NSObject, CLLocationManagerDelegate {
     }
     var status: CLAuthorizationStatus { manager.authorizationStatus }
     func ask() { if status == .notDetermined { manager.requestWhenInUseAuthorization() } }
+    // Wait for the user to finish the system prompt before showing another one.
+    // Request authorization only, not a location fix.
+    func requestAtLaunch() async {
+        guard status == .notDetermined else { return }
+        ask()
+        while status == .notDetermined && !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+    }
     func current() async throws -> CLLocation {
         guard waiting == nil else { throw ELISFailure.message("Геопозиция уже определяется.") }
         guard status != .denied && status != .restricted else {
@@ -62,6 +71,21 @@ final class DeviceTools {
     let location = LocationAccess()
     private let events = EKEventStore()
     private let contacts = CNContactStore()
+
+    func requestInitialPermissions() async {
+        // iOS dialogs must be presented serially, never piled on top of each other.
+        if AVAudioApplication.shared.recordPermission == .undetermined {
+            _ = await AVAudioApplication.requestRecordPermission()
+        }
+        guard !Task.isCancelled else { return }
+        await location.requestAtLaunch()
+        guard !Task.isCancelled else { return }
+        if EKEventStore.authorizationStatus(for: .event) == .notDetermined { _ = await authorizeCalendar() }
+        guard !Task.isCancelled else { return }
+        if EKEventStore.authorizationStatus(for: .reminder) == .notDetermined { _ = await authorizeReminders() }
+        guard !Task.isCancelled else { return }
+        if CNContactStore.authorizationStatus(for: .contacts) == .notDetermined { _ = await authorizeContacts() }
+    }
 
     func authorizeCalendar() async -> Bool { (try? await events.requestFullAccessToEvents()) == true }
     func authorizeReminders() async -> Bool { (try? await events.requestFullAccessToReminders()) == true }
@@ -122,7 +146,7 @@ final class DeviceTools {
         default: return "условия не уточнены"
         }
     }
-    private func temperature(_ value: Double) -> String { "\(Int(value.rounded())) градусов" }
+    private func temperature(_ value: Double) -> String { RussianSpeech.quantity(Int(value.rounded()), forms: ["градус", "градуса", "градусов"]) }
     private func weather(_ text: String) async throws -> String {
         var latitude: Double
         var longitude: Double
@@ -152,10 +176,10 @@ final class DeviceTools {
         ])
         if text.contains("завтра"), let daily = response.daily, daily.weather_code.count > 1,
            daily.temperature_2m_min.count > 1, daily.temperature_2m_max.count > 1 {
-            return "Прогноз на завтра, \(place): \(condition(daily.weather_code[1])), от \(temperature(daily.temperature_2m_min[1])) до \(temperature(daily.temperature_2m_max[1]))."
+            return "Прогноз на завтра, \(place): \(condition(daily.weather_code[1])), от \(RussianSpeech.number(Int(daily.temperature_2m_min[1].rounded()), form: .genitive)) до \(RussianSpeech.number(Int(daily.temperature_2m_max[1].rounded()), form: .genitive)) градусов."
         }
         guard let current = response.current else { throw ELISFailure.message("Не получила текущую погоду.") }
-        return "\(place). Сейчас \(condition(current.weather_code)), \(temperature(current.temperature_2m)), ощущается как \(temperature(current.apparent_temperature)), ветер \(Int(current.wind_speed_10m.rounded())) километров в час."
+        return "\(place). Сейчас \(condition(current.weather_code)), \(temperature(current.temperature_2m)), ощущается как \(temperature(current.apparent_temperature)), ветер \(RussianSpeech.quantity(Int(current.wind_speed_10m.rounded()), forms: ["километр", "километра", "километров"])) в час."
     }
 
     private func agenda(_ text: String) async throws -> String {
@@ -190,7 +214,7 @@ final class DeviceTools {
         if list.count > 1 { return "Нашла несколько контактов: " + list.prefix(5).map { $0.givenName + " " + $0.familyName }.joined(separator: ", ") + ". Уточни имя и фамилию." }
         let person = list[0]
         guard let phone = person.phoneNumbers.first else { return "У этого контакта нет номера." }
-        return person.givenName + " " + person.familyName + ". Номер: " + phone.value.stringValue
+        return person.givenName + " " + person.familyName + ". Номер: " + RussianSpeech.digitSequence(phone.value.stringValue)
     }
 
     // Only explicit commands read personal data; the model cannot invoke arbitrary iOS APIs.
@@ -209,7 +233,7 @@ final class DeviceTools {
             if text.contains("заряд") || text.contains("батаре") {
                 UIDevice.current.isBatteryMonitoringEnabled = true
                 let value = UIDevice.current.batteryLevel
-                return value < 0 ? "Не удалось определить заряд." : "Заряд iPhone: \(Int((value * 100).rounded())) процентов."
+                return value < 0 ? "Не удалось определить заряд." : "Заряд айфона: \(RussianSpeech.quantity(Int((value * 100).rounded()), forms: ["процент", "процента", "процентов"]))."
             }
             if text.contains("календар") || text.contains("мои встречи") || text.contains("мое расписание") || text.contains("что у меня сегодня") { return try await agenda(text) }
             if text.contains("мои напоминания") || text.contains("список напоминаний") || text == "напоминания" { return try await reminders() }

@@ -56,16 +56,17 @@ actor LocalSpeech {
         return loaded
     }
 
-    func recognize(_ audio: [Float]) async throws -> String {
+    func recognize(_ audio: [Float], interruption: Bool = false) async throws -> String {
         try await lock()
         defer { busy = false }
         guard let pipe else { throw ELISFailure.message("Распознавание речи ещё не готово.") }
         guard audio.count >= 2000 else { return "" }
         // Whisper's own no-speech gate complements microphone voice detection.
-        let options = DecodingOptions(task: .transcribe, language: "ru", temperature: 0,
-                                      temperatureFallbackCount: 2, skipSpecialTokens: true,
-                                      withoutTimestamps: true, compressionRatioThreshold: 2.5,
-                                      logProbThreshold: -1.0, noSpeechThreshold: 0.55)
+        let options = DecodingOptions(task: .transcribe, language: interruption ? "ru" : nil, temperature: 0,
+                                      temperatureFallbackCount: 1, usePrefillPrompt: true,
+                                      detectLanguage: !interruption, skipSpecialTokens: true,
+                                      withoutTimestamps: true, compressionRatioThreshold: 2.4,
+                                      logProbThreshold: -1.15, noSpeechThreshold: 0.65)
         let result: [TranscriptionResult] = try await pipe.transcribe(audioArray: audio, decodeOptions: options)
         try Task.checkCancellation()
         let segments = result.flatMap(\.segments)
@@ -73,7 +74,7 @@ actor LocalSpeech {
         if segments.isEmpty {
             text = result.map(\.text).joined(separator: " ")
         } else {
-            text = segments.filter { ($0.noSpeechProb < 0.60 || $0.avgLogprob > -0.65) && $0.compressionRatio < 2.9 }
+            text = segments.filter { ($0.noSpeechProb < 0.70 || $0.avgLogprob > -0.85) && $0.compressionRatio < 2.6 }
                 .map(\.text).joined(separator: " ")
         }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)

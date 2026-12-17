@@ -14,12 +14,24 @@ struct ELISApp: App {
 private struct RootScreen: View {
     @Environment(\.scenePhase) private var scene
     @State private var assistant: Assistant?
+    @State private var requestingPermissions = true
 
     var body: some View {
         ZStack {
             Color("LaunchBackground").ignoresSafeArea()
             if let assistant {
-                OrbScreen(assistant: assistant).transition(.opacity)
+                OrbScreen(assistant: assistant)
+                    .allowsHitTesting(!requestingPermissions)
+                    .transition(.opacity)
+                if requestingPermissions {
+                    VStack(spacing: 0) {
+                        Spacer()
+                        Text("Подготовка разрешений…")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .padding(.bottom, 88)
+                    }
+                    .allowsHitTesting(false)
+                }
             } else {
                 LaunchIntro().transition(.opacity)
             }
@@ -29,8 +41,17 @@ private struct RootScreen: View {
             // Let SwiftUI present the first frame before constructing the assistant.
             try? await Task.sleep(nanoseconds: 650_000_000)
             guard !Task.isCancelled else { return }
+            VoiceProfile.installDefaultIfNeeded()
             let instance = Assistant()
             withAnimation(.easeInOut(duration: 0.42)) { assistant = instance }
+            // Let the first screen settle; permission prompts then appear in order.
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            while scene != .active && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            await instance.device.requestInitialPermissions()
+            withAnimation(.easeOut(duration: 0.25)) { requestingPermissions = false }
         }
         .onChange(of: scene) { _, value in
             if value == .background { assistant?.stop() }

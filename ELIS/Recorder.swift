@@ -59,17 +59,17 @@ private final class CaptureWorker: @unchecked Sendable {
             if mode == .listening { level?(ticket, meter) }
         }
         let interruption = mode == .interruption
-        let minThreshold: Float = interruption ? 0.009 : 0.0045
-        let startThreshold = min(Float(0.05), max(minThreshold, noise * 2.9 + 0.0015))
+        let minThreshold: Float = interruption ? 0.0075 : 0.0030
+        let startThreshold = min(Float(0.05), max(minThreshold, noise * 2.35 + 0.0010))
         let holdThreshold = max(Float(0.003), startThreshold * 0.55)
         let voice = rms > (speaking ? holdThreshold : startThreshold)
         if !speaking {
             if !voice { noise = max(0.0008, noise * 0.97 + rms * 0.03) }
             preRoll += samples
-            let length = sampleRate * 6 / 10
+            let length = sampleRate * 8 / 10
             if preRoll.count > length { preRoll.removeFirst(preRoll.count - length) }
             onsetSamples = voice ? onsetSamples + samples.count : max(0, onsetSamples - samples.count * 2)
-            if onsetSamples >= sampleRate * (interruption ? 12 : 9) / 100 {
+            if onsetSamples >= sampleRate * (interruption ? 10 : 7) / 100 {
                 speaking = true; utterance = preRoll; voicedSamples = onsetSamples; quietSamples = 0
             }
             return
@@ -77,10 +77,10 @@ private final class CaptureWorker: @unchecked Sendable {
         utterance += samples
         if voice { voicedSamples += samples.count; quietSamples = 0 }
         else { quietSamples += samples.count }
-        if quietSamples >= Int(Double(sampleRate) * (interruption ? 0.36 : 1.15))
+        if quietSamples >= Int(Double(sampleRate) * (interruption ? 0.34 : 1.35))
             || utterance.count >= sampleRate * (interruption ? 2 : 25) {
-            if voicedSamples >= sampleRate * (interruption ? 19 : 14) / 100 {
-                let trailing = min(quietSamples, interruption ? sampleRate / 5 : sampleRate * 9 / 10)
+            if voicedSamples >= sampleRate * (interruption ? 14 : 11) / 100 {
+                let trailing = min(quietSamples, interruption ? sampleRate / 5 : sampleRate * 11 / 10)
                 let captured = Self.normalize(Array(utterance.prefix(max(1, utterance.count - trailing))))
                 mode = .off
                 reset()
@@ -97,7 +97,7 @@ private final class CaptureWorker: @unchecked Sendable {
         let rms = sqrt(sum / Float(centered.count))
         let peak = centered.reduce(Float(0)) { max($0, abs($1)) }
         guard rms.isFinite, rms > 0.0008, peak > 0 else { return centered }
-        let gain = min(4.0, max(1.0, 0.045 / rms), 0.92 / peak)
+        let gain = min(6.0, max(1.0, 0.055 / rms), 0.92 / peak)
         return centered.map { min(0.98, max(-0.98, $0 * gain)) }
     }
 }

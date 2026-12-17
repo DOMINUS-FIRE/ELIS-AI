@@ -20,15 +20,21 @@ enum VoiceChoice: String, CaseIterable, Sendable {
     }
 }
 enum VoiceProfile {
-    static let selectionKey = "elis.voice.choice.v2"
-    static var selection: VoiceChoice { VoiceChoice(rawValue: UserDefaults.standard.string(forKey: selectionKey) ?? "") ?? .f1 }
+    static let selectionKey = "elis.voice.choice.v3"
+    static func installDefaultIfNeeded() {
+        // 0.1.4 explicitly defaults to F5, user selections made afterwards persist.
+        if UserDefaults.standard.string(forKey: selectionKey) == nil {
+            UserDefaults.standard.set(VoiceChoice.f5.rawValue, forKey: selectionKey)
+        }
+    }
+    static var selection: VoiceChoice { VoiceChoice(rawValue: UserDefaults.standard.string(forKey: selectionKey) ?? "") ?? .f5 }
     static func chunks(_ source: String) -> [String] {
         let text = spokenText(source)
         // Keep neural inference short so first audio starts sooner.
         var result: [String] = []
         var current = ""
         for word in text.split(whereSeparator: { $0.isWhitespace }) {
-            if current.count + word.count > 175 && !current.isEmpty {
+            if current.count + word.count > 120 && !current.isEmpty {
                 result.append(current); current = ""
             }
             if !current.isEmpty { current += " " }
@@ -41,6 +47,11 @@ enum VoiceProfile {
         return result
     }
 
+    static func language(_ text: String) -> String {
+        let cyrillic = text.unicodeScalars.filter { (0x0400...0x052F).contains(Int($0.value)) }.count
+        let latin = text.unicodeScalars.filter { (65...90).contains(Int($0.value)) || (97...122).contains(Int($0.value)) }.count
+        return latin > cyrillic && latin >= 2 ? "en" : "ru"
+    }
     static func preferredRussianVoice() -> AVSpeechSynthesisVoice? {
         let russian = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.lowercased().hasPrefix("ru") }
         let female = russian.filter { $0.gender == .female }
@@ -63,15 +74,16 @@ enum VoiceProfile {
         text = text.replacingOccurrences(of: #"(?m)^\s{0,3}#{1,6}\s+"#, with: "", options: .regularExpression)
         text = text.replacingOccurrences(of: #"(?m)^\s*[-*•]\s+"#, with: "", options: .regularExpression)
         text = text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
-        text = text.replacingOccurrences(of: #"\bELIS\b"#, with: "Элис", options: [.regularExpression, .caseInsensitive])
+        if language(text) == "ru" { text = text.replacingOccurrences(of: #"\bELIS\b"#, with: "Элис", options: [.regularExpression, .caseInsensitive]) }
         text = text.replacingOccurrences(of: #"\n+"#, with: ". ", options: .regularExpression)
         text = text.replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return language(stripped) == "ru" ? RussianSpeech.normalize(stripped) : stripped
     }
 
     static func utterance(_ source: String) -> AVSpeechUtterance {
         let utterance = AVSpeechUtterance(string: spokenText(source))
-        utterance.voice = preferredRussianVoice()
+        utterance.voice = language(source) == "en" ? (AVSpeechSynthesisVoice(language: "en-US")) : preferredRussianVoice()
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.93
         utterance.pitchMultiplier = 1.0
         utterance.volume = 1.0

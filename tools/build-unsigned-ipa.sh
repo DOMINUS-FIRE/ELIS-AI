@@ -25,9 +25,18 @@ ditto "$SOURCE/espeak-ng-data" "$APP/ELISVoice/espeak-ng-data"
 if [[ -f "$SOURCE/MODEL_CARD" ]]; then cp "$SOURCE/MODEL_CARD" "$APP/ELISVoice/"; fi
 printf '%s
 ' 'Piper Irina model: https://huggingface.co/rhasspy/piper-voices/tree/main/ru/ru_RU/irina/medium' 'Sherpa-ONNX 1.13.8 source: https://github.com/k2-fsa/sherpa-onnx/tree/v1.13.8' 'eSpeak NG source: https://github.com/espeak-ng/espeak-ng' > "$APP/ELISVoice/SOURCES.txt"
+# Bundle the word-level RUAccent dictionary so speech correction is offline.
+ACCENT_BASE="https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/dictionary"
+mkdir -p "$VOICE_TEMP/accent"
+for DICT in accents omographs yo_words yo_homographs; do
+  curl -fL --retry 3 "$ACCENT_BASE/$DICT.json.gz" -o "$VOICE_TEMP/accent/$DICT.json.gz"
+done
+python3 tools/make-russian-accent.py "$VOICE_TEMP/accent" "$APP/RussianAccent.sqlite"
+printf '%s\n' 'RUAccent / accentuator, MIT license, https://huggingface.co/ruaccent/accentuator/tree/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855' > "$APP/RussianAccent-Sources.txt"
+curl -fL --retry 3 "https://raw.githubusercontent.com/Den4ikAI/ruaccent/main/LICENSE" -o "$APP/RussianAccent-LICENSE.txt"
 rm -rf build/ipa
 mkdir -p build/ipa/Payload
 ditto "$APP" build/ipa/Payload/ELIS.app
-rm -f build/ELIS-Mobile-v0.1.3-unsigned.ipa
-(cd build/ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../ELIS-Mobile-v0.1.3-unsigned.ipa)
-echo "Unsigned IPA: build/ELIS-Mobile-v0.1.3-unsigned.ipa"
+rm -f build/ELIS-Mobile-v0.1.4-unsigned.ipa
+(cd build/ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../ELIS-Mobile-v0.1.4-unsigned.ipa)
+echo "Unsigned IPA: build/ELIS-Mobile-v0.1.4-unsigned.ipa"

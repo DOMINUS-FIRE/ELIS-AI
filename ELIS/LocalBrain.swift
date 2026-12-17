@@ -50,8 +50,9 @@ actor LocalBrain {
             .replacingOccurrences(of: "|>", with: "|›")
     }
 
-    private func prompt(turns: [DialogueTurn], input: String) -> String {
-        let system = "Ты Элис (ELIS), эволюционирующая логико-интеллектуальная система, личная голосовая помощница. Ты создана DOMINUS. Говори естественно по-русски, дружелюбно, коротко, уверенно и по существу; не перечисляй свои функции без просьбы. Отвечай как личная помощница, а не как чат-бот. Не выдумывай факты и не обещай действия, которые не можешь выполнить. Если вопрос на другом языке, отвечай на нём. Не озвучивай разметку и скрытые рассуждения."
+    private func prompt(turns: [DialogueTurn], input: String, personal: String) -> String {
+        var system = "Ты Элис (ELIS), эволюционирующая логико-интеллектуальная система, личная голосовая помощница. Ты создана DOMINUS. Говори естественно по-русски, дружелюбно, коротко, уверенно и по существу; не перечисляй свои функции без просьбы. Отвечай как личная помощница, а не как чат-бот. Не выдумывай факты и не обещай действия, которые не можешь выполнить. Если вопрос на другом языке, отвечай на нём. Не озвучивай разметку и скрытые рассуждения. Ты женщина: о себе всегда говори в женском роде (поняла, узнала, готова, нашла, запомнила), никогда в мужском. Правильно склоняй числительные и согласуй существительные: один градус, два градуса, пять градусов, от трёх до пяти. По возможности пиши числа словами, особенно даты, время и суммы. Отвечай на языке пользователя: на естественном английском, если он говорит по-английски; иначе на русском. Соблюдай указания пользователя по обращению и стилю, если это не противоречит твоей роли."
+        if !personal.isEmpty { system += "\nСведения, добровольно сообщённые пользователем в прошлых разговорах. Не выдумывай дополнительных фактов.\n" + clean(personal) }
         var result = "<|im_start|>system\n\(system)<|im_end|>\n"
         for turn in turns {
             result += "<|im_start|>user\n\(clean(turn.user))<|im_end|>\n"
@@ -73,7 +74,7 @@ actor LocalBrain {
         return Array(tokens.prefix(Int(count)))
     }
 
-    func answer(_ input: String, history: [DialogueTurn]) throws -> String {
+    func answer(_ input: String, history: [DialogueTurn], personal: String = "") throws -> String {
         try Task.checkCancellation()
         guard let context, let model, let vocab = llama_model_get_vocab(model) else {
             throw ELISFailure.message("Нейросеть ещё не готова.")
@@ -81,10 +82,10 @@ actor LocalBrain {
         let generationLimit = 192
         var turns = Array(history.suffix(4))
         let input = String(input.prefix(1800))
-        var tokens = try tokenize(prompt(turns: turns, input: input), vocab)
+        var tokens = try tokenize(prompt(turns: turns, input: input, personal: personal), vocab)
         while tokens.count > contextLength - generationLimit && !turns.isEmpty {
             turns.removeFirst()
-            tokens = try tokenize(prompt(turns: turns, input: input), vocab)
+            tokens = try tokenize(prompt(turns: turns, input: input, personal: personal), vocab)
         }
         guard tokens.count <= contextLength - generationLimit else {
             throw ELISFailure.message("Слишком длинная фраза. Попробуй сказать короче.")
@@ -104,7 +105,7 @@ actor LocalBrain {
         defer { llama_sampler_free(sampler) }
         llama_sampler_chain_add(sampler, llama_sampler_init_top_k(32))
         llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.90, 1))
-        llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.65))
+        llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.45))
         llama_sampler_chain_add(sampler, llama_sampler_init_dist(0xFFFFFFFF))
         var output = [UInt8]()
         for _ in 0..<generationLimit {

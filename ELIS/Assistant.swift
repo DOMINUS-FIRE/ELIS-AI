@@ -43,6 +43,7 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     private var epoch = UUID()
     private var progressEpoch = UUID()
     private var currentUtterance: AVSpeechUtterance?
+    @Published private(set) var personalMemory = PersonalMemory.load()
     private var history = [DialogueTurn]()
     private let historyKey = "elis.local.dialogue.v1"
 
@@ -65,6 +66,29 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             if self.phase == .speaking { self.detectInterruption(samples) }
             else { self.process(samples) }
         }
+    }
+
+    func clearPersonalMemory() {
+        personalMemory.clear()
+        history.removeAll()
+        UserDefaults.standard.removeObject(forKey: historyKey)
+    }
+
+    private func memoryResponse(_ text: String) -> String? {
+        let command = Self.command(text)
+        if ["забудь все обо мне", "очисти память", "удали мою память", "forget everything about me", "clear memory"].contains(command) {
+            clearPersonalMemory(); return "Я очистила память и историю разговоров."
+        }
+        if ["как меня зовут", "ты помнишь мое имя", "what is my name"].contains(command) {
+            return personalMemory.name.map { "Тебя зовут " + $0 + "." } ?? "Ты ещё не называл своё имя. Можешь представиться, и я запомню."
+        }
+        if ["как ко мне обращаться", "как ты должна ко мне обращаться", "what should you call me"].contains(command) {
+            return (personalMemory.address ?? personalMemory.name).map { "Я буду обращаться к тебе так: " + $0 + "." } ?? "Ты ещё не сказал, как к тебе обращаться."
+        }
+        if ["что ты обо мне помнишь", "что ты обо мне знаешь", "что ты запомнила", "what do you remember about me"].contains(command) {
+            return personalMemory.description.isEmpty ? "Пока я ничего не запомнила о тебе." : "Вот что я запомнила. " + personalMemory.description
+        }
+        return nil
     }
 
     func toggle() { isActive ? stop() : start() }
@@ -215,12 +239,18 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                 if Self.isOff(trimmed) { self.stop(); return }
                 if Self.isHush(trimmed) { try self.listen(); return }
                 self.message = "Услышала: «" + String(trimmed.prefix(160)) + "»"
+                if let reply = self.memoryResponse(trimmed) { self.say(reply); return }
+                let learned = self.personalMemory.learn(trimmed)
+                if learned && (Self.command(trimmed).hasPrefix("запомни ") || Self.command(trimmed).hasPrefix("remember ")) {
+                    self.say(VoiceProfile.language(trimmed) == "en" ? "I’ll remember that." : "Хорошо, я запомнила."); return
+                }
                 if let result = await self.device.handle(trimmed) {
                     try self.check(ticket)
                     self.say(result); return
                 }
-                let answer = try await self.brain.answer(trimmed, history: self.history)
+                let rawAnswer = try await self.brain.answer(trimmed, history: self.history, personal: self.personalMemory.prompt)
                 try self.check(ticket)
+                let answer = RussianSpeech.feminine(rawAnswer)
                 self.history.append(DialogueTurn(user: trimmed, assistant: answer))
                 self.history = Array(self.history.suffix(24))
                 if let data = try? JSONEncoder().encode(self.history) { UserDefaults.standard.set(data, forKey: self.historyKey) }
@@ -243,7 +273,7 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         interruptTask?.cancel()
         interruptTask = Task { [weak self] in
             guard let self else { return }
-            let recognized = (try? await self.speech.recognize(audio)) ?? ""
+            let recognized = (try? await self.speech.recognize(audio, interruption: true)) ?? ""
             guard !Task.isCancelled, self.epoch == ticket, self.phase == .speaking else { return }
             if Self.isOff(recognized) { self.stop(); return }
             if Self.isHush(recognized) { self.hush(); return }

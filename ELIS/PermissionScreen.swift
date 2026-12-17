@@ -4,10 +4,11 @@ import UIKit
 
 @MainActor
 struct PermissionScreen: View {
-    let assistant: Assistant
+    @ObservedObject var assistant: Assistant
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(VoiceProfile.selectionKey) private var voice = VoiceChoice.f1.rawValue
+    @AppStorage(VoiceProfile.selectionKey) private var voice = VoiceChoice.f5.rawValue
     @State private var permissionMessage = ""
+    @State private var confirmClear = false
     var body: some View {
         NavigationStack {
             Form {
@@ -19,6 +20,13 @@ struct PermissionScreen: View {
                     }
                     Text("F1–F5 — новые нейроголоса Supertonic 3. При первом выборе требуется около 145 МБ, затем работают офлайн. Ирина — предыдущий голос, уже включён в приложение.")
                         .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Память Элис") {
+                    Text(assistant.personalMemory.description.isEmpty ? "Пока нет сохранённых сведений." : assistant.personalMemory.description)
+                        .font(.subheadline)
+                    Text("Элис запоминает сведения, которые ты сам сообщаешь. Память остаётся на iPhone и используется в следующих разговорах.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("Очистить память и историю", role: .destructive) { confirmClear = true }
                 }
                 Section("Доступ к iPhone") {
                     Button { assistant.device.location.ask(); permissionMessage = "Геопозиция запрашивается через iOS. Погода использует приблизительные координаты." } label: {
@@ -44,7 +52,11 @@ struct PermissionScreen: View {
                     Text("Погода и поиск используют интернет. Данные контактов и календаря не отправляются в нейросеть и не сохраняются в её истории.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Section { Text("ELIS Mobile 0.1.3").font(.footnote).foregroundStyle(.secondary) }
+                Section { Text("ELIS Mobile 0.1.4").font(.footnote).foregroundStyle(.secondary) }
+            }
+            .confirmationDialog("Удалить сохранённые сведения и историю?", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Очистить", role: .destructive) { assistant.clearPersonalMemory() }
+                Button("Отмена", role: .cancel) {}
             }
             .navigationTitle("Настройки")
             .navigationBarTitleDisplayMode(.inline)
