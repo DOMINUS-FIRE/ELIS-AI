@@ -35,20 +35,10 @@ struct OrbScreen: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
 
-                    Button {
+                    OrbControl(diameter: diameter, active: visibility, level: assistant.level, reduceMotion: reduceMotion) {
                         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
                         assistant.orbTapped()
-                    } label: {
-                        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { ctx in
-                            let t = reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate
-                            OrbCore(diameter: diameter, active: visibility, level: assistant.level, t: t)
-                                .frame(width: diameter, height: diameter)
-                                .scaleEffect(CGFloat(1 + 0.032 * visibility + 0.022 * sin(t * 1.45) + 0.035 * assistant.level))
-                                .shadow(color: .cyan.opacity(0.12 + 0.24 * visibility), radius: 24 + 16 * visibility)
-                        }
-                        .contentShape(Circle())
                     }
-                    .buttonStyle(OrbPressStyle(reduceMotion: reduceMotion))
                     .accessibilityLabel(assistant.phase == .speaking ? "Прервать речь" : (assistant.isActive ? "Выключить Элис" : "Включить Элис"))
                     .accessibilityHint("Начать или завершить голосовой разговор")
                     .accessibilityValue(assistant.phase.label)
@@ -137,12 +127,39 @@ struct OrbScreen: View {
     }
 }
 
+private struct OrbControl: View {
+    let diameter: CGFloat
+    let active: Double
+    let level: Double
+    let reduceMotion: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { ctx in
+                let t: Double = reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate
+                let scale: CGFloat = CGFloat(1.0 + 0.032 * active + 0.022 * sin(t * 1.45) + 0.035 * level)
+                OrbCore(diameter: diameter, active: active, level: level, t: t)
+                    .frame(width: diameter, height: diameter)
+                    .scaleEffect(scale)
+                    .shadow(color: Color.cyan.opacity(0.12 + 0.24 * active), radius: 24 + 16 * active)
+                    .contentShape(Circle())
+            }
+        }
+        .buttonStyle(OrbPressStyle(reduceMotion: reduceMotion))
+    }
+}
+
 // A luminous, icon-free glass sphere: separate light, depth and refraction layers.
 private struct OrbCore: View {
     let diameter: CGFloat
     let active: Double
     let level: Double
     let t: Double
+    private var blueCenter: UnitPoint { UnitPoint(x: CGFloat(0.25 + 0.14 * sin(t * 0.64)), y: CGFloat(0.27 + 0.10 * cos(t * 0.52))) }
+    private var purpleCenter: UnitPoint { UnitPoint(x: CGFloat(0.74 + 0.15 * cos(t * 0.48)), y: CGFloat(0.77 + 0.12 * sin(t * 0.63))) }
+    private var highlightCenter: UnitPoint { UnitPoint(x: CGFloat(0.34 + 0.09 * sin(t * 0.64)), y: CGFloat(0.20 + 0.06 * cos(t * 0.52))) }
+    private var rimAngle: Double { (t * 8).truncatingRemainder(dividingBy: 360) }
     var body: some View {
         ZStack {
             Circle().fill(RadialGradient(colors: [
@@ -154,14 +171,14 @@ private struct OrbCore: View {
                 Color(red: 0.18, green: 0.84, blue: 0.93).opacity(0.72 + active * 0.25),
                 Color(red: 0.095, green: 0.43, blue: 0.78).opacity(0.30 + active * 0.30),
                 .clear
-            ], center: UnitPoint(x: 0.25 + 0.14 * sin(t * 0.64), y: 0.27 + 0.10 * cos(t * 0.52)), startRadius: 1, endRadius: diameter * 0.63))
+            ], center: blueCenter, startRadius: 1, endRadius: diameter * 0.63))
             Circle().fill(RadialGradient(colors: [
                 Color(red: 0.67, green: 0.20, blue: 0.91).opacity(0.40 + active * 0.25),
                 .clear
-            ], center: UnitPoint(x: 0.74 + 0.15 * cos(t * 0.48), y: 0.77 + 0.12 * sin(t * 0.63)), startRadius: 0, endRadius: diameter * 0.61))
+            ], center: purpleCenter, startRadius: 0, endRadius: diameter * 0.61))
             Circle().fill(RadialGradient(colors: [
                 .white.opacity(0.76 + active * 0.20), Color.cyan.opacity(0.16), .clear
-            ], center: UnitPoint(x: 0.34 + 0.09 * sin(t * 0.64), y: 0.20 + 0.06 * cos(t * 0.52)), startRadius: 0, endRadius: diameter * 0.27))
+            ], center: highlightCenter, startRadius: 0, endRadius: diameter * 0.27))
             Canvas { context, size in
                 let cx = size.width / 2, cy = size.height / 2
                 for index in 0..<4 {
@@ -181,7 +198,7 @@ private struct OrbCore: View {
                                  lineWidth: 0.9 + CGFloat(active) * 0.5)
                 }
             }.clipShape(Circle()).opacity(0.65 + active * 0.35)
-            Circle().strokeBorder(AngularGradient(colors: [.white.opacity(0.55), .cyan.opacity(0.84), .blue.opacity(0.20), .purple.opacity(0.78), .white.opacity(0.55)], center: .center, startAngle: .degrees(-105 + (t * 8).truncatingRemainder(dividingBy: 360)), endAngle: .degrees(255 + (t * 8).truncatingRemainder(dividingBy: 360))), lineWidth: 1.4)
+            Circle().strokeBorder(AngularGradient(colors: [.white.opacity(0.55), .cyan.opacity(0.84), .blue.opacity(0.20), .purple.opacity(0.78), .white.opacity(0.55)], center: .center, startAngle: .degrees(-105 + rimAngle), endAngle: .degrees(255 + rimAngle)), lineWidth: 1.4)
             Circle().strokeBorder(.white.opacity(0.09), lineWidth: 1).padding(5)
         }
         .brightness(active * 0.05 + level * 0.025)
