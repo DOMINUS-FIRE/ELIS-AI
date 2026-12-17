@@ -52,7 +52,7 @@ struct PermissionScreen: View {
                     Text("Погода и поиск используют интернет. Данные контактов и календаря не отправляются в нейросеть и не сохраняются в её истории.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Section { Text("ELIS Mobile 0.1.4").font(.footnote).foregroundStyle(.secondary) }
+                Section { Text("ELIS Mobile 0.1.5").font(.footnote).foregroundStyle(.secondary) }
             }
             .confirmationDialog("Удалить сохранённые сведения и историю?", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("Очистить", role: .destructive) { assistant.clearPersonalMemory() }

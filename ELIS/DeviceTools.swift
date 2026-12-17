@@ -22,7 +22,10 @@ final class LocationAccess: NSObject, CLLocationManagerDelegate {
     func requestAtLaunch() async {
         guard status == .notDetermined else { return }
         ask()
-        while status == .notDetermined && !Task.isCancelled {
+        // Some iOS configurations never update authorization status after a
+        // request. Never wait indefinitely for that callback.
+        for _ in 0..<60 {
+            guard status == .notDetermined, !Task.isCancelled else { return }
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
     }
@@ -72,19 +75,71 @@ final class DeviceTools {
     private let events = EKEventStore()
     private let contacts = CNContactStore()
 
-    func requestInitialPermissions() async {
-        // iOS dialogs must be presented serially, never piled on top of each other.
-        if AVAudioApplication.shared.recordPermission == .undetermined {
-            _ = await AVAudioApplication.requestRecordPermission()
+    private var microphoneRequest: Task<Bool, Never>?
+
+    func authorizeMicrophone() async -> Bool {
+        if AVAudioApplication.shared.recordPermission == .granted { return true }
+        if AVAudioApplication.shared.recordPermission == .denied { return false }
+        // Both the opening dialog and the activation button share one request.
+        if microphoneRequest == nil {
+            microphoneRequest = Task { @MainActor [weak self] in
+                let result = await AVAudioApplication.requestRecordPermission()
+                self?.microphoneRequest = nil
+                return result
+            }
         }
-        guard !Task.isCancelled else { return }
-        await location.requestAtLaunch()
-        guard !Task.isCancelled else { return }
-        if EKEventStore.authorizationStatus(for: .event) == .notDetermined { _ = await authorizeCalendar() }
-        guard !Task.isCancelled else { return }
-        if EKEventStore.authorizationStatus(for: .reminder) == .notDetermined { _ = await authorizeReminders() }
-        guard !Task.isCancelled else { return }
-        if CNContactStore.authorizationStatus(for: .contacts) == .notDetermined { _ = await authorizeContacts() }
+        // No suspended system callback can hold the voice UI forever.
+        for _ in 0..<80 {
+            guard !Task.isCancelled else { return false }
+            let status = AVAudioApplication.shared.recordPermission
+            if status == .granted { return true }
+            if status == .denied { return false }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        return AVAudioApplication.shared.recordPermission == .granted
+    }
+
+    private func ready(_ shouldContinue: @MainActor () -> Bool) async -> Bool {
+        // Read live UIKit application state, not a stale SwiftUI scene value.
+        for _ in 0..<40 {
+            guard !Task.isCancelled, shouldContinue() else { return false }
+            if UIApplication.shared.applicationState == .active { return true }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        return false
+    }
+
+    private func boundedPermission(
+        determined: @escaping @MainActor () -> Bool,
+        request: @escaping @MainActor () async -> Void
+    ) async {
+        guard !determined() else { return }
+        // Do not await a potentially never-resumed OS callback directly.
+        let operation = Task { @MainActor in await request() }
+        for _ in 0..<60 {
+            if determined() || Task.isCancelled { operation.cancel(); return }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        operation.cancel()
+    }
+
+    func requestInitialPermissions(shouldContinue: @escaping @MainActor () -> Bool) async {
+        guard await ready(shouldContinue) else { return }
+        _ = await authorizeMicrophone()
+        guard await ready(shouldContinue) else { return }
+        if location.status == .notDetermined { await location.requestAtLaunch() }
+        guard await ready(shouldContinue) else { return }
+        await boundedPermission(
+            determined: { EKEventStore.authorizationStatus(for: .event) != .notDetermined },
+            request: { [weak self] in _ = await self?.authorizeCalendar() })
+        guard await ready(shouldContinue) else { return }
+        await boundedPermission(
+            determined: { EKEventStore.authorizationStatus(for: .reminder) != .notDetermined },
+            request: { [weak self] in _ = await self?.authorizeReminders() })
+        guard await ready(shouldContinue) else { return }
+        await boundedPermission(
+            determined: { CNContactStore.authorizationStatus(for: .contacts) != .notDetermined },
+            request: { [weak self] in _ = await self?.authorizeContacts() })
     }
 
     func authorizeCalendar() async -> Bool { (try? await events.requestFullAccessToEvents()) == true }

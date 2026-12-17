@@ -25,6 +25,8 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     var isActive: Bool { phase != .idle && phase != .failed }
 
     lazy var device = DeviceTools()
+    private var initialPermissionsTask: Task<Void, Never>?
+    private var initialPermissionsAttempted = false
     private let brain = LocalBrain()
     private let speech = LocalSpeech()
     private let neural = PiperVoice()
@@ -91,6 +93,21 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         return nil
     }
 
+    func requestStartupPermissions() {
+        guard !initialPermissionsAttempted, initialPermissionsTask == nil, !isActive else { return }
+        initialPermissionsTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.initialPermissionsTask = nil }
+            // Let the first screen settle and ask only while it is actually in use.
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled, UIApplication.shared.applicationState == .active, !self.isActive else { return }
+            self.initialPermissionsAttempted = true
+            await self.device.requestInitialPermissions(shouldContinue: { [weak self] in
+                self?.isActive == false && UIApplication.shared.applicationState != .background
+            })
+        }
+    }
+
     func toggle() { isActive ? stop() : start() }
     // A separate physical touch bypasses ASR if the audio route cannot cancel echo.
     func orbTapped() {
@@ -117,8 +134,9 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         task = Task { [weak self] in
             guard let self else { return }
             do {
-                guard await AVAudioApplication.requestRecordPermission() else {
-                    throw ELISFailure.message("Разреши доступ к микрофону в настройках iPhone.")
+                self.loading = LoadStatus(title: "Доступ к микрофону", fraction: nil)
+                guard await self.device.authorizeMicrophone() else {
+                    throw ELISFailure.message("Микрофон не разрешён. Разреши доступ в системном окне или настройках iPhone.")
                 }
                 try self.check(ticket)
                 let url = try await ModelStore.prepare(progress: self.reporter(ticket: ticket))
