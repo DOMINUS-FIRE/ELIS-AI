@@ -140,6 +140,8 @@ final class DeviceTools {
         await boundedPermission(
             determined: { CNContactStore.authorizationStatus(for: .contacts) != .notDetermined },
             request: { [weak self] in _ = await self?.authorizeContacts() })
+        guard await ready(shouldContinue) else { return }
+        await AlarmService.shared.requestAtLaunch()
     }
 
     func authorizeCalendar() async -> Bool { (try? await events.requestFullAccessToEvents()) == true }
@@ -202,18 +204,34 @@ final class DeviceTools {
         }
     }
     private func temperature(_ value: Double) -> String { RussianSpeech.quantity(Int(value.rounded()), forms: ["градус", "градуса", "градусов"]) }
-    private func weather(_ text: String) async throws -> String {
+    private struct WeatherTarget {
+        let latitude: Double
+        let longitude: Double
+        let place: String
+        let time: Date
+    }
+    private var previousWeather: WeatherTarget?
+    private var previousWeatherDate: Date?
+    private func weather(_ text: String, followup: Bool = false) async throws -> String {
         var latitude: Double
         var longitude: Double
         let place: String
         // Explicit city requests never read location. Only local weather uses permission.
-        let cityWords = text.components(separatedBy: " в ")
-        if cityWords.count > 1 {
-            let name = cityWords.last!.replacingOccurrences(of: #"\b(сегодня|завтра|сейчас|на улице)\b"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        let cityWords = text.contains(" в ") ? text.components(separatedBy: " в ") : text.components(separatedBy: " in ")
+        if followup, let target = previousWeather, Date().timeIntervalSince(target.time) < 600 {
+            latitude = target.latitude; longitude = target.longitude; place = target.place
+        } else if cityWords.count > 1 && !["моем городе", "нашем городе", "городе", "моем районе", "нашем районе", "этот момент", "данный момент"].contains(cityWords.last ?? "") {
+            let suffix = cityWords.last ?? ""
+            let rawName = suffix.replacingOccurrences(of: #"\b(сегодня|завтра|послезавтра|сейчас|на улице|вечером|утром|днем)\b"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+            let aliases = ["москве":"Москва","петербурге":"Санкт-Петербург","санкт петербурге":"Санкт-Петербург","кирове":"Киров","риге":"Рига","алании":"Аланья","аланье":"Аланья","анталии":"Анталья","лондоне":"Лондон","париже":"Париж","берлине":"Берлин","нью йорке":"Нью-Йорк"]
+            let name = aliases[rawName] ?? rawName
             guard !name.isEmpty else { return "Назови город или спроси погоду здесь." }
             let found = try await requestJSON(SearchEnvelope.self, host: "geocoding-api.open-meteo.com", path: "/v1/search", query: [.init(name: "name", value: name), .init(name: "count", value: "1"), .init(name: "language", value: "ru")])
-            guard let hit = found.results?.first else { return "Не нашла город. Назови его в именительном падеже." }
-            latitude = hit.latitude; longitude = hit.longitude; place = hit.name
+            if let hit = found.results?.first {
+                latitude = hit.latitude; longitude = hit.longitude; place = hit.name
+            } else if let mark = try? await CLGeocoder().geocodeAddressString(name).first, let fix = mark.location {
+                latitude = fix.coordinate.latitude; longitude = fix.coordinate.longitude; place = mark.locality ?? name
+            } else { return "Не нашла город. Назови его в именительном падеже." }
         } else {
             let fix = try await location.current()
             try Task.checkCancellation()
@@ -227,13 +245,21 @@ final class DeviceTools {
             .init(name: "latitude", value: String(latitude)), .init(name: "longitude", value: String(longitude)),
             .init(name: "current", value: "temperature_2m,apparent_temperature,weather_code,wind_speed_10m"),
             .init(name: "daily", value: "weather_code,temperature_2m_max,temperature_2m_min"),
-            .init(name: "timezone", value: "auto"), .init(name: "forecast_days", value: "2")
+            .init(name: "timezone", value: "auto"), .init(name: "forecast_days", value: "3")
         ])
-        if text.contains("завтра"), let daily = response.daily, daily.weather_code.count > 1,
-           daily.temperature_2m_min.count > 1, daily.temperature_2m_max.count > 1 {
-            return "Прогноз на завтра, \(place): \(condition(daily.weather_code[1])), от \(RussianSpeech.number(Int(daily.temperature_2m_min[1].rounded()), form: .genitive)) до \(RussianSpeech.number(Int(daily.temperature_2m_max[1].rounded()), form: .genitive)) градусов."
+        previousWeather = WeatherTarget(latitude: latitude, longitude: longitude, place: place, time: Date())
+        previousWeatherDate = Date()
+        let futureDay = text.contains("послезавтра") ? 2 : ((text.contains("завтра") || text.contains("tomorrow")) ? 1 : 0)
+        if futureDay > 0, let daily = response.daily, daily.weather_code.count > futureDay,
+           daily.temperature_2m_min.count > futureDay, daily.temperature_2m_max.count > futureDay {
+            let day = futureDay == 1 ? "завтра" : "послезавтра"
+            return "Прогноз на \(day), \(place): \(condition(daily.weather_code[futureDay])), от \(RussianSpeech.number(Int(daily.temperature_2m_min[futureDay].rounded()), form: .genitive)) до \(RussianSpeech.number(Int(daily.temperature_2m_max[futureDay].rounded()), form: .genitive)) градусов."
         }
         guard let current = response.current else { throw ELISFailure.message("Не получила текущую погоду.") }
+        if CommandRouting.wantsTemperature(text) {
+            if text.contains("ощущается") || text.contains("feels like") { return "Ощущается как \(temperature(current.apparent_temperature))." }
+            return "Сейчас на улице \(temperature(current.temperature_2m))."
+        }
         return "\(place). Сейчас \(condition(current.weather_code)), \(temperature(current.temperature_2m)), ощущается как \(temperature(current.apparent_temperature)), ветер \(RussianSpeech.quantity(Int(current.wind_speed_10m.rounded()), forms: ["километр", "километра", "километров"])) в час."
     }
 
@@ -274,25 +300,40 @@ final class DeviceTools {
 
     // Only explicit commands read personal data; the model cannot invoke arbitrary iOS APIs.
     // These results are returned directly, never appended to AI conversation history.
+    private(set) var lastRoute = "none"
     func handle(_ input: String) async -> String? {
-        var text = Self.clean(input)
-        if text.hasPrefix("элис ") { text = String(text.dropFirst(5)) }
+        let text = CommandRouting.withoutName(input)
+        lastRoute = "none"
         do {
-            if text.contains("погод") || text.contains("температура на улице") || text.contains("сколько градусов на улице") { return try await weather(text) }
+            if let alarm = AlarmCommand.parse(input) {
+                lastRoute = "alarm"
+                previousWeatherDate = nil
+                return await AlarmService.shared.handle(alarm, input: input)
+            }
+            let recentWeather = previousWeatherDate.map { Date().timeIntervalSince($0) < 180 } ?? false
+            let followup = recentWeather && !text.contains(" в ") && (text.hasPrefix("а ") || !CommandRouting.isWeather(text)) && CommandRouting.isWeather(text, followup: true)
+            if CommandRouting.isWeather(text, followup: recentWeather) {
+                lastRoute = "weather"
+                return try await weather(text, followup: followup)
+            }
+            previousWeatherDate = nil
             if ["где я", "где я нахожусь", "мое местоположение", "моя геопозиция", "в каком я городе"].contains(text) {
+                lastRoute = "location"
                 let fix = try await location.current()
                 return "Ты находишься в районе: " + (await city(fix)) + "."
             }
-            if text.contains("который час") || text.contains("сколько времени") || text == "время" { return "Сейчас " + clock(Date()) + "." }
-            if text.contains("какое сегодня число") || text.contains("какая сегодня дата") || text.contains("какой сегодня день") || text == "дата" { return "Сегодня " + clock(Date(), dateStyle: .full, timeStyle: .none) + "." }
+            if text.contains("который час") || text.contains("сколько времени") || text == "время" { lastRoute = "clock"; return "Сейчас " + clock(Date()) + "." }
+            if text.contains("какое сегодня число") || text.contains("какая сегодня дата") || text.contains("какой сегодня день") || text == "дата" { lastRoute = "date"; return "Сегодня " + clock(Date(), dateStyle: .full, timeStyle: .none) + "." }
             if text.contains("заряд") || text.contains("батаре") {
+                lastRoute = "battery"
                 UIDevice.current.isBatteryMonitoringEnabled = true
                 let value = UIDevice.current.batteryLevel
                 return value < 0 ? "Не удалось определить заряд." : "Заряд айфона: \(RussianSpeech.quantity(Int((value * 100).rounded()), forms: ["процент", "процента", "процентов"]))."
             }
-            if text.contains("календар") || text.contains("мои встречи") || text.contains("мое расписание") || text.contains("что у меня сегодня") { return try await agenda(text) }
-            if text.contains("мои напоминания") || text.contains("список напоминаний") || text == "напоминания" { return try await reminders() }
+            if text.contains("календар") || text.contains("мои встречи") || text.contains("мое расписание") || text.contains("что у меня сегодня") { lastRoute = "calendar"; return try await agenda(text) }
+            if text.contains("мои напоминания") || text.contains("список напоминаний") || text == "напоминания" { lastRoute = "reminders"; return try await reminders() }
             if text.hasPrefix("добавь напоминание ") {
+                lastRoute = "reminders"
                 let title = String(text.dropFirst("добавь напоминание ".count))
                 guard !title.isEmpty else { return "Уточни текст напоминания." }
                 guard await authorizeReminders(), let cal = events.defaultCalendarForNewReminders() else { return "Нет доступного списка напоминаний." }
@@ -301,9 +342,10 @@ final class DeviceTools {
                 try events.save(reminder, commit: true)
                 return "Добавила напоминание без даты: " + title + "."
             }
-            if text.hasPrefix("найди контакт") || text.hasPrefix("контакт ") || text.hasPrefix("номер телефона") || text.hasPrefix("номер контакта") { return try await contact(text) }
+            if text.hasPrefix("найди контакт") || text.hasPrefix("контакт ") || text.hasPrefix("номер телефона") || text.hasPrefix("номер контакта") { lastRoute = "contacts"; return try await contact(text) }
             for (prefix, host, path, key) in [("найди в интернете ", "www.google.com", "/search", "q"), ("поищи в интернете ", "www.google.com", "/search", "q"), ("найди на карте ", "maps.apple.com", "/", "q")] {
                 if text.hasPrefix(prefix) {
+                    lastRoute = "search"
                     var url = URLComponents(); url.scheme = "https"; url.host = host; url.path = path
                     url.queryItems = [.init(name: key, value: String(text.dropFirst(prefix.count)))]
                     if let full = url.url { try Task.checkCancellation(); await UIApplication.shared.open(full) }

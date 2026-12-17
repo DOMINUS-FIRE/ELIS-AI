@@ -34,8 +34,23 @@ private final class ModelDownloadMonitor: NSObject, URLSessionDownloadDelegate, 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
 }
 
+enum BrainChoice: String, CaseIterable {
+    case compact, smart
+    static let selectionKey = "elis.brain.choice.v1"
+    static var supportsSmart: Bool { ProcessInfo.processInfo.physicalMemory >= 7_000_000_000 }
+    static var selection: Self {
+        let selected = Self(rawValue: UserDefaults.standard.string(forKey: selectionKey) ?? "") ?? .compact
+        return selected == .smart && !supportsSmart ? .compact : selected
+    }
+    var size: String { self == .smart ? "4B" : "2B" }
+    var file: String { "Qwen3.5-\(size)-Q4_K_M.gguf" }
+    var label: String { "Qwen 3.5 \(size)" }
+    var modelURL: URL { URL(string: "https://huggingface.co/unsloth/Qwen3.5-\(size)-GGUF/resolve/main/\(file)?download=true")! }
+    var minimum: Int64 { self == .smart ? 2_300_000_000 : 1_000_000_000 }
+    var free: Int64 { self == .smart ? 3_500_000_000 : 2_500_000_000 }
+}
+
 enum ModelStore {
-    static let modelURL = URL(string: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf?download=true")!
     static func folder() throws -> URL {
         let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         var dir = base.appendingPathComponent("ELISModels", isDirectory: true)
@@ -45,25 +60,25 @@ enum ModelStore {
         try? dir.setResourceValues(attrs)
         return dir
     }
-    static func localModel() throws -> URL? {
-        let url = try folder().appendingPathComponent("Qwen3.5-2B-Q4_K_M.gguf")
-        return valid(url) ? url : nil
+    static func localModel(choice: BrainChoice) throws -> URL? {
+        let url = try folder().appendingPathComponent(choice.file)
+        return valid(url, minimum: choice.minimum) ? url : nil
     }
-    static func prepare(progress: @escaping @Sendable (LoadStatus) -> Void) async throws -> URL {
-        if let local = try localModel() { return local }
+    static func prepare(choice: BrainChoice = .compact, progress: @escaping @Sendable (LoadStatus) -> Void) async throws -> URL {
+        if let local = try localModel(choice: choice) { return local }
         let dir = try folder()
         if let bytes = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
-           bytes < 2_500_000_000 {
-            throw ELISFailure.message("Освободи не менее 2,5 ГБ памяти и нажми снова.")
+           bytes < choice.free {
+            throw ELISFailure.message("Освободи место для выбранной модели Qwen и нажми снова.")
         }
         progress(LoadStatus(title: "Скачивание Qwen", fraction: 0, detail: "Подключение…"))
-        let monitor = ModelDownloadMonitor(progress)
-        let (temporary, response) = try await URLSession.shared.download(from: modelURL, delegate: monitor)
+        let monitor = ModelDownloadMonitor(label: choice.label + " · ", progress)
+        let (temporary, response) = try await URLSession.shared.download(from: choice.modelURL, delegate: monitor)
         try Task.checkCancellation()
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, valid(temporary) else {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200, valid(temporary, minimum: choice.minimum) else {
             throw ELISFailure.message("Модель не скачалась. Проверь интернет и попробуй снова.")
         }
-        let destination = dir.appendingPathComponent("Qwen3.5-2B-Q4_K_M.gguf")
+        let destination = dir.appendingPathComponent(choice.file)
         if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
         try FileManager.default.moveItem(at: temporary, to: destination)
         progress(LoadStatus(title: "Qwen скачана", fraction: 1))
@@ -105,9 +120,9 @@ enum ModelStore {
         return dir
     }
 
-    private static func valid(_ url: URL) -> Bool {
+    private static func valid(_ url: URL, minimum: Int64) -> Bool {
         guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber,
-              size.int64Value > 1_000_000_000,
+              size.int64Value > minimum,
               let file = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? file.close() }
         return (try? file.read(upToCount: 4)) == Data("GGUF".utf8)

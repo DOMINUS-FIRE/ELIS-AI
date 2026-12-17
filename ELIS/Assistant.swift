@@ -22,6 +22,8 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published private(set) var level = 0.0
     @Published private(set) var message: String?
     @Published private(set) var loading: LoadStatus?
+    @Published private(set) var lastHeard: String?
+    private var actualBrain: BrainChoice = .compact
     var isActive: Bool { phase != .idle && phase != .failed }
 
     lazy var device = DeviceTools()
@@ -139,12 +141,29 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                     throw ELISFailure.message("Микрофон не разрешён. Разреши доступ в системном окне или настройках iPhone.")
                 }
                 try self.check(ticket)
-                let url = try await ModelStore.prepare(progress: self.reporter(ticket: ticket))
+                var selectedBrain = BrainChoice.selection
+                var brainNotice: String?
+                do {
+                    let url = try await ModelStore.prepare(choice: selectedBrain, progress: self.reporter(ticket: ticket))
+                    try self.check(ticket)
+                    self.progressEpoch = UUID()
+                    self.loading = LoadStatus(title: "Загрузка Qwen в память", fraction: nil, detail: selectedBrain.label)
+                    try await self.brain.load(url)
+                } catch {
+                    try self.check(ticket)
+                    guard selectedBrain == .smart else { throw error }
+                    DiagnosticLog.shared.add("brain-fallback", error.localizedDescription)
+                    selectedBrain = .compact
+                    brainNotice = "Qwen 4B недоступна. Использую Qwen 2B."
+                    let url = try await ModelStore.prepare(choice: .compact, progress: self.reporter(ticket: ticket))
+                    try self.check(ticket)
+                    self.progressEpoch = UUID()
+                    self.loading = LoadStatus(title: "Резервная Qwen 2B", fraction: nil)
+                    try await self.brain.load(url)
+                }
                 try self.check(ticket)
-                self.progressEpoch = UUID()
-                self.loading = LoadStatus(title: "Загрузка Qwen в память", fraction: nil)
-                try await self.brain.load(url)
-                try self.check(ticket)
+                self.actualBrain = selectedBrain
+                DiagnosticLog.shared.add("brain", selectedBrain.label)
                 self.loading = LoadStatus(title: "Подготовка распознавания", fraction: nil)
                 try await self.speech.prepare(progress: self.reporter(ticket: ticket))
                 try self.check(ticket)
@@ -177,7 +196,9 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                 try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
                 try session.setActive(true)
                 try self.listen()
-                self.message = voiceNotice
+                let notices = [brainNotice, voiceNotice].compactMap { $0 }.joined(separator: " ")
+                self.message = notices.isEmpty ? nil : notices
+                DiagnosticLog.shared.add("session", "Готова · " + selected.label)
             } catch {
                 if self.epoch == ticket && !Task.isCancelled { self.fail(error) }
             }
@@ -185,6 +206,8 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
 
     func stop() {
+        if isActive { DiagnosticLog.shared.add("session", "Остановлена") }
+        lastHeard = nil
         epoch = UUID()
         progressEpoch = UUID()
         task?.cancel(); task = nil
@@ -208,6 +231,7 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
 
     private func fail(_ error: Error) {
+        DiagnosticLog.shared.add("error", error.localizedDescription)
         stop()
         phase = .failed
         message = error.localizedDescription + " Нажми, чтобы повторить."
@@ -249,26 +273,32 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             do {
                 let recognized = try await self.speech.recognize(audio)
                 try self.check(ticket)
-                let trimmed = recognized.trimmingCharacters(in: .whitespacesAndNewlines)
+                DiagnosticLog.shared.add("asr", recognized.detail)
+                let trimmed = recognized.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 let lower = DeviceTools.clean(trimmed)
                 if trimmed.isEmpty || ["музыка", "продолжение следует", "субтитры", "спасибо за просмотр", "конец субтитров"].contains(lower) {
                     try self.listen(); return
                 }
+                self.lastHeard = String(trimmed.prefix(160))
+                DiagnosticLog.shared.add("user", trimmed)
                 if Self.isOff(trimmed) { self.stop(); return }
                 if Self.isHush(trimmed) { try self.listen(); return }
-                self.message = "Услышала: «" + String(trimmed.prefix(160)) + "»"
-                if let reply = self.memoryResponse(trimmed) { self.say(reply); return }
+                let started = Date()
+                if let reply = self.memoryResponse(trimmed) { DiagnosticLog.shared.add("route", "memory"); self.say(reply, logText: false); return }
                 let learned = self.personalMemory.learn(trimmed)
                 if learned && (Self.command(trimmed).hasPrefix("запомни ") || Self.command(trimmed).hasPrefix("remember ")) {
                     self.say(VoiceProfile.language(trimmed) == "en" ? "I’ll remember that." : "Хорошо, я запомнила."); return
                 }
                 if let result = await self.device.handle(trimmed) {
                     try self.check(ticket)
-                    self.say(result); return
+                    let route = self.device.lastRoute
+                    DiagnosticLog.shared.add("route", route + String(format: " · %.2fs", Date().timeIntervalSince(started)))
+                    self.say(result, logText: !["contacts", "calendar", "reminders", "location"].contains(route)); return
                 }
                 let rawAnswer = try await self.brain.answer(trimmed, history: self.history, personal: self.personalMemory.prompt)
                 try self.check(ticket)
                 let answer = RussianSpeech.feminine(rawAnswer)
+                DiagnosticLog.shared.add("route", self.actualBrain.label + String(format: " · %.2fs", Date().timeIntervalSince(started)))
                 self.history.append(DialogueTurn(user: trimmed, assistant: answer))
                 self.history = Array(self.history.suffix(24))
                 if let data = try? JSONEncoder().encode(self.history) { UserDefaults.standard.set(data, forKey: self.historyKey) }
@@ -291,10 +321,11 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         interruptTask?.cancel()
         interruptTask = Task { [weak self] in
             guard let self else { return }
-            let recognized = (try? await self.speech.recognize(audio, interruption: true)) ?? ""
+            let report = try? await self.speech.recognize(audio, interruption: true)
+            let recognized = report?.text ?? ""
             guard !Task.isCancelled, self.epoch == ticket, self.phase == .speaking else { return }
             if Self.isOff(recognized) { self.stop(); return }
-            if Self.isHush(recognized) { self.hush(); return }
+            if Self.isHush(recognized) { DiagnosticLog.shared.add("interrupt", recognized); self.hush(); return }
             self.armInterruption()
         }
     }
@@ -313,7 +344,9 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         do { try listen() } catch { fail(error) }
     }
 
-    private func say(_ text: String) {
+    private func say(_ text: String, logText: Bool = true) {
+        DiagnosticLog.shared.add("assistant", logText ? text : "[личные данные скрыты]")
+        let ttsStarted = Date()
         recorder.pauseCapture()
         phase = .speaking
         message = nil
@@ -342,7 +375,7 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                         queue = Task { try await neural.render(next, choice: voice) }
                     } else { queue = nil }
                     self.nextAudio = queue
-                    if index == 0 { self.message = nil; self.armInterruption() }
+                    if index == 0 { DiagnosticLog.shared.add("tts", voice.label + String(format: " · first audio %.2fs", Date().timeIntervalSince(ttsStarted))); self.message = nil; self.armInterruption() }
                     try await self.recorder.play(data)
                     completed = index + 1
                 }
@@ -353,6 +386,7 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                 guard self.epoch == ticket, !Task.isCancelled else { return }
                 self.nextAudio?.cancel(); self.nextAudio = nil
                 self.recorder.stopPlayback()
+                DiagnosticLog.shared.add("tts-error", error.localizedDescription)
                 self.actualVoice = .system
                 self.message = "Нейроголос недоступен. Использую системный."
                 self.armInterruption()

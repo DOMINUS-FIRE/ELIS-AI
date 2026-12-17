@@ -94,6 +94,12 @@ struct OrbScreen: View {
                             Text(assistant.isActive ? assistant.phase.label : "Элис")
                                 .font(.system(size: 19, weight: .medium, design: .rounded))
                                 .foregroundStyle(.white.opacity(0.84))
+                            if let heard = assistant.lastHeard, assistant.isActive {
+                                Text("«" + heard + "»").font(.system(size: 12))
+                                    .foregroundStyle(.white.opacity(0.45))
+                                    .multilineTextAlignment(.center).lineLimit(2)
+                                    .padding(.horizontal, 26)
+                            }
                             if let message = assistant.message {
                                 Text(message).font(.system(size: 14))
                                     .foregroundStyle(.white.opacity(0.65))

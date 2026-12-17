@@ -7,6 +7,13 @@ struct PermissionScreen: View {
     @ObservedObject var assistant: Assistant
     @Environment(\.dismiss) private var dismiss
     @AppStorage(VoiceProfile.selectionKey) private var voice = VoiceChoice.f5.rawValue
+    @AppStorage(BrainChoice.selectionKey) private var brain = BrainChoice.compact.rawValue
+    @AppStorage(SpeechLanguage.key) private var language = SpeechLanguage.russian.rawValue
+    @AppStorage(SpeechQuality.key) private var quality = SpeechQuality.accurate.rawValue
+    @AppStorage(DiagnosticLog.enabledKey) private var logEnabled = true
+    @ObservedObject private var diagnostics = DiagnosticLog.shared
+    @State private var logURL: URL?
+    @State private var logError = ""
     @State private var permissionMessage = ""
     @State private var confirmClear = false
     var body: some View {
@@ -20,6 +27,40 @@ struct PermissionScreen: View {
                     }
                     Text("F1–F5 — новые нейроголоса Supertonic 3. При первом выборе требуется около 145 МБ, затем работают офлайн. Ирина — предыдущий голос, уже включён в приложение.")
                         .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Интеллект и распознавание") {
+                    Picker("Модель Qwen", selection: $brain) {
+                        Text("2B · быстрая").tag(BrainChoice.compact.rawValue)
+                        if BrainChoice.supportsSmart { Text("4B · более умная").tag(BrainChoice.smart.rawValue) }
+                    }
+                    Text("4B требует ещё около 2,74 ГБ, может отвечать медленнее. Старая модель сохраняется. Изменения после следующей активации.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Picker("Язык речи", selection: $language) {
+                        ForEach(SpeechLanguage.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
+                    }
+                    Picker("Распознавание", selection: $quality) {
+                        Text("Точное").tag(SpeechQuality.accurate.rawValue)
+                        Text("Экономное").tag(SpeechQuality.compact.rawValue)
+                    }
+                    Text("Точный режим использует улучшенный Whisper при достаточной памяти; при первом запуске может скачать до 632 МБ. Для английского выбери Auto или English.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Будильники и таймеры") {
+                    Button("Разрешить звуковые сигналы") { Task { await AlarmService.shared.requestAtLaunch() } }
+                    Text("«Поставь будильник на семь утра», «Таймер на пять минут», «Отмени таймер». Сигнал планируется в iOS и не требует открытого приложения.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Диагностика") {
+                    Toggle("Записывать лог разговора", isOn: $logEnabled)
+                    Text("Событий: \(diagnostics.count). Хранятся на iPhone. Аудио не сохраняется. Проверь распознанные фразы перед отправкой.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("Сформировать лог") {
+                        do { logURL = try diagnostics.export(); logError = "" }
+                        catch { logError = error.localizedDescription }
+                    }
+                    if let logURL { ShareLink(item: logURL) { Label("Поделиться логом", systemImage: "square.and.arrow.up") } }
+                    if !logError.isEmpty { Text(logError).font(.footnote).foregroundStyle(.secondary) }
+                    Button("Очистить лог", role: .destructive) { diagnostics.clear(); logURL = nil }
                 }
                 Section("Память Элис") {
                     Text(assistant.personalMemory.description.isEmpty ? "Пока нет сохранённых сведений." : assistant.personalMemory.description)
@@ -52,7 +93,7 @@ struct PermissionScreen: View {
                     Text("Погода и поиск используют интернет. Данные контактов и календаря не отправляются в нейросеть и не сохраняются в её истории.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Section { Text("ELIS Mobile 0.1.5").font(.footnote).foregroundStyle(.secondary) }
+                Section { Text("ELIS Mobile 0.1.6").font(.footnote).foregroundStyle(.secondary) }
             }
             .confirmationDialog("Удалить сохранённые сведения и историю?", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("Очистить", role: .destructive) { assistant.clearPersonalMemory() }

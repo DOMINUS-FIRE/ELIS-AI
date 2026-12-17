@@ -3,6 +3,7 @@ import SwiftUI
 @main
 @MainActor
 struct ELISApp: App {
+    @UIApplicationDelegateAdaptor(ELISNotificationDelegate.self) private var notifications
     var body: some Scene {
         WindowGroup {
             RootScreen().preferredColorScheme(.dark)
