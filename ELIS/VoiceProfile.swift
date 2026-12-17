@@ -1,16 +1,34 @@
 import AVFoundation
 import Foundation
 
+enum VoiceChoice: String, CaseIterable, Sendable {
+    case f1, f2, f3, f4, f5, irina, system
+    var isSupertonic: Bool { self != .irina && self != .system }
+    var speakerID: Int {
+        switch self { case .f2: return 1; case .f3: return 2; case .f4: return 3; case .f5: return 4; default: return 0 }
+    }
+    var label: String {
+        switch self {
+        case .f1: return "Элис · F1"
+        case .f2: return "Элис · F2"
+        case .f3: return "Элис · F3"
+        case .f4: return "Элис · F4"
+        case .f5: return "Элис · F5"
+        case .irina: return "Ирина · Piper"
+        case .system: return "Системный iOS"
+        }
+    }
+}
 enum VoiceProfile {
-    static let selectionKey = "elis.voice.system"
-    static var useSystem: Bool { UserDefaults.standard.bool(forKey: selectionKey) }
+    static let selectionKey = "elis.voice.choice.v2"
+    static var selection: VoiceChoice { VoiceChoice(rawValue: UserDefaults.standard.string(forKey: selectionKey) ?? "") ?? .f1 }
     static func chunks(_ source: String) -> [String] {
         let text = spokenText(source)
         // Keep neural inference short so first audio starts sooner.
         var result: [String] = []
         var current = ""
         for word in text.split(whereSeparator: { $0.isWhitespace }) {
-            if current.count + word.count > 135 && !current.isEmpty {
+            if current.count + word.count > 175 && !current.isEmpty {
                 result.append(current); current = ""
             }
             if !current.isEmpty { current += " " }

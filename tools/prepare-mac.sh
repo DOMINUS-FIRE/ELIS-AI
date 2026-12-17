@@ -24,4 +24,6 @@ if [[ ! -f "Frameworks/llama.xcframework/Info.plist" ]]; then
   ditto "$FRAMEWORK" "Frameworks/llama.xcframework"
 fi
 python3 tools/make-icon.py
+mkdir -p ELIS/Assets.xcassets/LaunchMark.imageset
+sips -z 220 220 ELIS/Assets.xcassets/AppIcon.appiconset/ELIS.png --out ELIS/Assets.xcassets/LaunchMark.imageset/LaunchMark.png >/dev/null
 xcodegen generate --spec project.yml

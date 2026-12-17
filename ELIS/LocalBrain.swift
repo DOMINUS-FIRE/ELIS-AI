@@ -11,7 +11,8 @@ actor LocalBrain {
     private var context: OpaquePointer?
     private let contextLength = 2048
 
-    init() { llama_backend_init() }
+    private var backendReady = false
+    init() {}
 
     deinit {
         if let context { llama_free(context) }
@@ -20,6 +21,7 @@ actor LocalBrain {
 
     func load(_ file: URL) throws {
         if context != nil { return }
+        if !backendReady { llama_backend_init(); backendReady = true }
         var modelOptions = llama_model_default_params()
         #if targetEnvironment(simulator)
         modelOptions.n_gpu_layers = 0
@@ -49,7 +51,7 @@ actor LocalBrain {
     }
 
     private func prompt(turns: [DialogueTurn], input: String) -> String {
-        let system = "Ты Элис (ELIS), эволюционирующая логико-интеллектуальная система, личная голосовая помощница. Ты говоришь естественно по-русски, коротко, понятно и по существу. Не выдумывай факты и не обещай действия, которые не можешь выполнить. Если вопрос на другом языке, отвечай на нём. Не озвучивай разметку и скрытые рассуждения."
+        let system = "Ты Элис (ELIS), эволюционирующая логико-интеллектуальная система, личная голосовая помощница. Ты создана DOMINUS. Говори естественно по-русски, дружелюбно, коротко, уверенно и по существу; не перечисляй свои функции без просьбы. Отвечай как личная помощница, а не как чат-бот. Не выдумывай факты и не обещай действия, которые не можешь выполнить. Если вопрос на другом языке, отвечай на нём. Не озвучивай разметку и скрытые рассуждения."
         var result = "<|im_start|>system\n\(system)<|im_end|>\n"
         for turn in turns {
             result += "<|im_start|>user\n\(clean(turn.user))<|im_end|>\n"

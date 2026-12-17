@@ -3,16 +3,58 @@ import SwiftUI
 @main
 @MainActor
 struct ELISApp: App {
-    @StateObject private var assistant = Assistant()
-    @Environment(\.scenePhase) private var scene
-
     var body: some Scene {
         WindowGroup {
-            OrbScreen(assistant: assistant)
-                .preferredColorScheme(.dark)
-                .onChange(of: scene) { _, value in
-                    if value == .background { assistant.stop() }
-                }
+            RootScreen().preferredColorScheme(.dark)
+        }
+    }
+}
+
+@MainActor
+private struct RootScreen: View {
+    @Environment(\.scenePhase) private var scene
+    @State private var assistant: Assistant?
+
+    var body: some View {
+        ZStack {
+            Color("LaunchBackground").ignoresSafeArea()
+            if let assistant {
+                OrbScreen(assistant: assistant).transition(.opacity)
+            } else {
+                LaunchIntro().transition(.opacity)
+            }
+        }
+        .task {
+            guard assistant == nil else { return }
+            // Let SwiftUI present the first frame before constructing the assistant.
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            guard !Task.isCancelled else { return }
+            let instance = Assistant()
+            withAnimation(.easeInOut(duration: 0.42)) { assistant = instance }
+        }
+        .onChange(of: scene) { _, value in
+            if value == .background { assistant?.stop() }
+        }
+    }
+}
+
+private struct LaunchIntro: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var lit = false
+    var body: some View {
+        VStack(spacing: 17) {
+            Image("LaunchMark")
+                .resizable().scaledToFit()
+                .frame(width: 220, height: 220)
+                .scaleEffect(reduced ? 1 : (lit ? 1.035 : 0.97))
+                .shadow(color: .cyan.opacity(lit ? 0.34 : 0.12), radius: 25)
+            Text("Элис")
+                .font(.system(size: 23, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.9))
+            ProgressView().tint(.cyan).scaleEffect(0.8)
+        }
+        .onAppear {
+            withAnimation(reduced ? nil : .easeInOut(duration: 0.72).repeatForever(autoreverses: true)) { lit = true }
         }
     }
 }

@@ -24,13 +24,19 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published private(set) var loading: LoadStatus?
     var isActive: Bool { phase != .idle && phase != .failed }
 
-    let device = DeviceTools()
+    lazy var device = DeviceTools()
     private let brain = LocalBrain()
     private let speech = LocalSpeech()
     private let neural = PiperVoice()
     private let recorder = Recorder()
-    private let speaker = AVSpeechSynthesizer()
-    private var player: AVAudioPlayer?
+    private lazy var speaker: AVSpeechSynthesizer = {
+        let synth = AVSpeechSynthesizer()
+        synth.delegate = self
+        return synth
+    }()
+    @Published private(set) var actualVoice: VoiceChoice = VoiceProfile.selection
+    private var nextAudio: Task<VoicePacket, Error>?
+    private var systemSpeechActive = false
     private var task: Task<Void, Never>?
     private var interruptTask: Task<Void, Never>?
     private var pulse: Task<Void, Never>?
@@ -42,7 +48,6 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     override init() {
         super.init()
-        speaker.delegate = self
         if let data = UserDefaults.standard.data(forKey: historyKey),
            let saved = try? JSONDecoder().decode([DialogueTurn].self, from: data) {
             history = Array(saved.suffix(24))
@@ -50,6 +55,10 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         recorder.onLevel = { [weak self] rms in
             guard let self, self.phase == .listening else { return }
             self.level += (rms - self.level) * 0.32
+        }
+        recorder.onPlaybackLevel = { [weak self] value in
+            guard let self, self.phase == .speaking else { return }
+            self.level += (value - self.level) * 0.5
         }
         recorder.onUtterance = { [weak self] samples in
             guard let self else { return }
@@ -97,12 +106,36 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                 self.loading = LoadStatus(title: "Подготовка распознавания", fraction: nil)
                 try await self.speech.prepare(progress: self.reporter(ticket: ticket))
                 try self.check(ticket)
+                var selected = VoiceProfile.selection
+                var voiceNotice: String?
+                do {
+                    if selected.isSupertonic {
+                        _ = try await ModelStore.prepareSupertonic(progress: self.reporter(ticket: ticket))
+                        try self.check(ticket)
+                    }
+                    self.progressEpoch = UUID()
+                    if selected != .system {
+                        self.loading = LoadStatus(title: "Подготовка голоса", fraction: nil, detail: selected.label)
+                        try await self.neural.warm(selected)
+                        try self.check(ticket)
+                    }
+                } catch {
+                    try self.check(ticket)
+                    selected = .irina
+                    voiceNotice = "Новый голос пока недоступен. Использую Ирину."
+                    self.loading = LoadStatus(title: "Подготовка резервного голоса", fraction: nil)
+                    do { try await self.neural.warm(.irina) }
+                    catch { selected = .system; voiceNotice = "Использую системный голос iOS." }
+                    try self.check(ticket)
+                }
+                self.actualVoice = selected
                 self.progressEpoch = UUID()
                 self.loading = nil
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
                 try session.setActive(true)
                 try self.listen()
+                self.message = voiceNotice
             } catch {
                 if self.epoch == ticket && !Task.isCancelled { self.fail(error) }
             }
@@ -116,8 +149,9 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         interruptTask?.cancel(); interruptTask = nil
         pulse?.cancel(); pulse = nil
         currentUtterance = nil
-        speaker.stopSpeaking(at: .immediate)
-        player?.stop(); player = nil
+        if systemSpeechActive { speaker.stopSpeaking(at: .immediate) }
+        systemSpeechActive = false
+        nextAudio?.cancel(); nextAudio = nil
         recorder.stop()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         phase = .idle
@@ -140,7 +174,7 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     private func listen() throws {
         interruptTask?.cancel(); interruptTask = nil
-        recorder.stop()
+        recorder.pauseCapture()
         phase = .listening
         message = nil
         loading = nil
@@ -223,53 +257,65 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         task?.cancel(); task = nil
         interruptTask?.cancel(); interruptTask = nil
         currentUtterance = nil
-        speaker.stopSpeaking(at: .immediate)
-        player?.stop(); player = nil
+        if systemSpeechActive { speaker.stopSpeaking(at: .immediate) }
+        systemSpeechActive = false
+        nextAudio?.cancel(); nextAudio = nil
+        recorder.stopPlayback()
         pulse?.cancel()
         do { try listen() } catch { fail(error) }
     }
 
     private func say(_ text: String) {
-        recorder.stop()
+        recorder.pauseCapture()
         phase = .speaking
         message = nil
-        armInterruption()
-        if VoiceProfile.useSystem { speakSystem(text); return }
+        if actualVoice == .system { armInterruption(); speakSystem(text); return }
         let ticket = epoch
+        let voice = actualVoice
         task = Task { [weak self] in
             guard let self else { return }
+            let chunks = VoiceProfile.chunks(text)
+            var completed = 0
             do {
-                let chunks = VoiceProfile.chunks(text)
                 guard !chunks.isEmpty else { try self.listen(); return }
-                for chunk in chunks {
+                // During preparation of the first phrase no ASR competes with the TTS.
+                // The next phrase is synthesized on a dedicated worker while the current one plays.
+                self.message = "Готовлю ответ…"
+                let neural = self.neural
+                var queue: Task<VoicePacket, Error>? = Task { try await neural.render(chunks[0], choice: voice) }
+                self.nextAudio = queue
+                for index in chunks.indices {
                     try self.check(ticket)
-                    let data = try await self.neural.render(chunk)
+                    guard let pending = queue else { break }
+                    let data = try await pending.value
                     try self.check(ticket)
-                    let player = try AVAudioPlayer(data: data)
-                    player.isMeteringEnabled = true
-                    self.player = player
-                    guard player.play() else { throw ELISFailure.message("Не удалось воспроизвести нейроголос.") }
-                    while player.isPlaying {
-                        try self.check(ticket)
-                        player.updateMeters()
-                        let power = max(0, min(1, (Double(player.averagePower(forChannel: 0)) + 48) / 42))
-                        self.level += (power - self.level) * 0.4
-                        try await Task.sleep(nanoseconds: 45_000_000)
-                    }
-                    self.player = nil
+                    if index + 1 < chunks.count {
+                        let next = chunks[index + 1]
+                        queue = Task { try await neural.render(next, choice: voice) }
+                    } else { queue = nil }
+                    self.nextAudio = queue
+                    if index == 0 { self.message = nil; self.armInterruption() }
+                    try await self.recorder.play(data)
+                    completed = index + 1
                 }
                 try self.check(ticket)
+                self.nextAudio = nil
                 try self.listen()
             } catch {
                 guard self.epoch == ticket, !Task.isCancelled else { return }
+                self.nextAudio?.cancel(); self.nextAudio = nil
+                self.recorder.stopPlayback()
+                self.actualVoice = .system
                 self.message = "Нейроголос недоступен. Использую системный."
-                self.speakSystem(text)
+                self.armInterruption()
+                self.speakSystem(chunks.dropFirst(completed).joined(separator: " "))
             }
         }
     }
 
     private func speakSystem(_ text: String) {
         let utterance = VoiceProfile.utterance(text)
+        systemSpeechActive = true
         currentUtterance = utterance
         speaker.speak(utterance)
     }
@@ -295,6 +341,7 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             guard let self, self.phase == .speaking, let current = self.currentUtterance,
                   ObjectIdentifier(current) == identity else { return }
             self.currentUtterance = nil
+            self.systemSpeechActive = false
             self.pulse?.cancel()
             do { try self.listen() } catch { self.fail(error) }
         }

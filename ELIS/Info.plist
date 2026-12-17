@@ -17,7 +17,7 @@
   <key>NSCalendarsFullAccessUsageDescription</key><string>Элис читает события календаря, когда ты спрашиваешь о расписании.</string>
   <key>NSRemindersFullAccessUsageDescription</key><string>Элис читает и добавляет напоминания по твоей команде.</string>
   <key>NSContactsUsageDescription</key><string>Элис ищет контакты по имени, только когда ты просишь.</string>
-  <key>UILaunchScreen</key><dict/>
+  <key>UILaunchScreen</key><dict><key>UIColorName</key><string>LaunchBackground</string><key>UIImageName</key><string>LaunchMark</string><key>UIImageRespectsSafeAreaInsets</key><true/></dict>
   <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
   <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
   <key>UIUserInterfaceStyle</key><string>Dark</string>

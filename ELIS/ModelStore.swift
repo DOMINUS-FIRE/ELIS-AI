@@ -16,16 +16,20 @@ struct LoadStatus: Equatable, Sendable {
 // URLSession reports the actual bytes downloaded, not a simulated percentage.
 private final class ModelDownloadMonitor: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     let report: @Sendable (LoadStatus) -> Void
-    init(_ report: @escaping @Sendable (LoadStatus) -> Void) { self.report = report }
+    let title: String
+    let label: String
+    init(title: String = "Скачивание Qwen", label: String = "", _ report: @escaping @Sendable (LoadStatus) -> Void) {
+        self.title = title; self.label = label; self.report = report
+    }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                     totalBytesExpectedToWrite: Int64) {
         let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : nil
         let loaded = ByteCountFormatter.string(fromByteCount: totalBytesWritten, countStyle: .file)
         let total = expected.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
-        report(LoadStatus(title: "Скачивание Qwen",
+        report(LoadStatus(title: title,
                           fraction: expected.map { min(1, Double(totalBytesWritten) / Double($0)) },
-                          detail: total.map { loaded + " / " + $0 } ?? loaded))
+                          detail: label + (total.map { loaded + " / " + $0 } ?? loaded)))
     }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
 }
@@ -65,6 +69,42 @@ enum ModelStore {
         progress(LoadStatus(title: "Qwen скачана", fraction: 1))
         return destination
     }
+    static let supertonicFiles: [(String, Int64)] = [
+        ("duration_predictor.int8.onnx", 3_000_000),
+        ("text_encoder.int8.onnx", 30_000_000),
+        ("vector_estimator.int8.onnx", 70_000_000),
+        ("vocoder.int8.onnx", 20_000_000),
+        ("tts.json", 1_000), ("unicode_indexer.bin", 100_000), ("voice.bin", 1_000)
+    ]
+    static func supertonicFolder() throws -> URL {
+        let dir = try folder().appendingPathComponent("Supertonic3-int8-20260511", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    static func prepareSupertonic(progress: @escaping @Sendable (LoadStatus) -> Void) async throws -> URL {
+        let dir = try supertonicFolder()
+        let source = URL(string: "https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/resolve/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4")!
+        for (index, item) in supertonicFiles.enumerated() {
+            try Task.checkCancellation()
+            let (name, minimum) = item
+            let destination = dir.appendingPathComponent(name)
+            if let count = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size]) as? NSNumber, count.int64Value >= minimum { continue }
+            let label = "Файл " + String(index + 1) + " из " + String(supertonicFiles.count) + " · "
+            progress(LoadStatus(title: "Скачивание нового голоса", fraction: 0, detail: label + "подключение"))
+            let monitor = ModelDownloadMonitor(title: "Скачивание нового голоса", label: label, progress)
+            let (temp, response) = try await URLSession.shared.download(from: source.appendingPathComponent(name), delegate: monitor)
+            try Task.checkCancellation()
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let count = (try? FileManager.default.attributesOfItem(atPath: temp.path)[.size]) as? NSNumber,
+                  count.int64Value >= minimum else {
+                throw ELISFailure.message("Не удалось скачать новый голос.")
+            }
+            if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
+            try FileManager.default.moveItem(at: temp, to: destination)
+        }
+        return dir
+    }
+
     private static func valid(_ url: URL) -> Bool {
         guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber,
               size.int64Value > 1_000_000_000,

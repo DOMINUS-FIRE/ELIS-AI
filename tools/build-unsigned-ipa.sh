@@ -28,6 +28,6 @@ printf '%s
 rm -rf build/ipa
 mkdir -p build/ipa/Payload
 ditto "$APP" build/ipa/Payload/ELIS.app
-rm -f build/ELIS-Mobile-v0.1.2-unsigned.ipa
-(cd build/ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../ELIS-Mobile-v0.1.2-unsigned.ipa)
-echo "Unsigned IPA: build/ELIS-Mobile-v0.1.2-unsigned.ipa"
+rm -f build/ELIS-Mobile-v0.1.3-unsigned.ipa
+(cd build/ipa && ditto -c -k --sequesterRsrc --keepParent Payload ../ELIS-Mobile-v0.1.3-unsigned.ipa)
+echo "Unsigned IPA: build/ELIS-Mobile-v0.1.3-unsigned.ipa"

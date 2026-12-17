@@ -6,17 +6,18 @@ import UIKit
 struct PermissionScreen: View {
     let assistant: Assistant
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(VoiceProfile.selectionKey) private var systemVoice = false
+    @AppStorage(VoiceProfile.selectionKey) private var voice = VoiceChoice.f1.rawValue
     @State private var permissionMessage = ""
     var body: some View {
         NavigationStack {
             Form {
                 Section("Голос Элис") {
-                    Picker("Голос", selection: $systemVoice) {
-                        Text("Нейроголос (Ирина)").tag(false)
-                        Text("Системный iOS").tag(true)
+                    Picker("Голос", selection: $voice) {
+                        ForEach(VoiceChoice.allCases, id: \.rawValue) { option in
+                            Text(option.label).tag(option.rawValue)
+                        }
                     }
-                    Text("Нейроголос работает без интернета. Системный голос — резервный вариант.")
+                    Text("F1–F5 — новые нейроголоса Supertonic 3. При первом выборе требуется около 145 МБ, затем работают офлайн. Ирина — предыдущий голос, уже включён в приложение.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Доступ к iPhone") {
@@ -43,6 +44,7 @@ struct PermissionScreen: View {
                     Text("Погода и поиск используют интернет. Данные контактов и календаря не отправляются в нейросеть и не сохраняются в её истории.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                Section { Text("ELIS Mobile 0.1.3").font(.footnote).foregroundStyle(.secondary) }
             }
             .navigationTitle("Настройки")
             .navigationBarTitleDisplayMode(.inline)
