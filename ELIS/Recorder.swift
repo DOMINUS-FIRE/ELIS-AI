@@ -11,8 +11,9 @@ final class Recorder {
     private var utterance = [Float]()
     private var quietSamples = 0
     private var voicedSamples = 0
-    private var noise: Float = 0.004
+    private var noise: Float = 0.0025
     private var speaking = false
+    private var meter = 0.0
     private let sampleRate = 16_000
     var onLevel: ((Double) -> Void)?
     var onUtterance: (([Float]) -> Void)?
@@ -41,7 +42,7 @@ final class Recorder {
             }
             guard status != .error, let channel = out.floatChannelData?[0], out.frameLength > 0 else { return }
             let copy = Array(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
-            Task { @MainActor [weak self] in
+            DispatchQueue.main.async { [weak self] in
                 guard let self, self.epoch == ticket else { return }
                 self.consume(copy)
             }
@@ -63,22 +64,26 @@ final class Recorder {
         quietSamples = 0
         voicedSamples = 0
         speaking = false
-        noise = 0.004
+        noise = 0.0025
+        meter = 0
         onLevel?(0)
     }
 
     private func consume(_ samples: [Float]) {
         guard engine != nil, !samples.isEmpty else { return }
         let rms = sqrt(samples.reduce(Float(0)) { $0 + $1 * $1 } / Float(samples.count))
-        onLevel?(min(1.0, max(0, Double(rms) * 8)))
-        let threshold = min(Float(0.055), max(Float(0.012), noise * 3.2))
-        let voice = rms > threshold
+        let db = 20 * log10(max(0.00001, Double(rms)))
+        let rawLevel = min(1.0, max(0.0, (db + 52) / 40))
+        meter = meter * 0.75 + rawLevel * 0.25
+        onLevel?(meter)
+        let threshold = min(Float(0.045), max(Float(0.0045), noise * 2.9 + 0.0015))
+        let voice = rms > threshold * (speaking ? 0.55 : 1)
         if !speaking {
             if !voice { noise = noise * 0.96 + rms * 0.04 }
             preRoll += samples
-            if preRoll.count > 4800 { preRoll.removeFirst(preRoll.count - 4800) }
+            if preRoll.count > 9600 { preRoll.removeFirst(preRoll.count - 9600) }
             if voice { voicedSamples += samples.count } else { voicedSamples = max(0, voicedSamples - samples.count) }
-            if voicedSamples >= sampleRate / 10 {
+            if voicedSamples >= Int(Double(sampleRate) * 0.09) {
                 speaking = true
                 utterance = preRoll
                 quietSamples = 0
@@ -89,12 +94,13 @@ final class Recorder {
         if voice { voicedSamples += samples.count; quietSamples = 0 }
         else { quietSamples += samples.count }
 
-        if quietSamples >= Int(Double(sampleRate) * 0.9) || utterance.count >= sampleRate * 22 {
-            let captured = utterance
-            let enoughVoice = voicedSamples >= sampleRate / 4
+        if quietSamples >= Int(Double(sampleRate) * 1.15) || utterance.count >= sampleRate * 25 {
+            let tailToTrim = max(0, quietSamples - sampleRate / 4)
+            let captured = Array(utterance.dropLast(min(tailToTrim, utterance.count)))
+            let enoughVoice = voicedSamples >= Int(Double(sampleRate) * 0.14)
             if enoughVoice {
                 stop()
-                onUtterance?(captured)
+                onUtterance?(normalize(captured))
             } else {
                 utterance.removeAll(keepingCapacity: true)
                 preRoll.removeAll(keepingCapacity: true)
@@ -103,5 +109,14 @@ final class Recorder {
                 speaking = false
             }
         }
+    }
+    private func normalize(_ audio: [Float]) -> [Float] {
+        guard !audio.isEmpty else { return audio }
+        let mean = audio.reduce(0, +) / Float(audio.count)
+        let centered = audio.map { $0 - mean }
+        let rms = sqrt(centered.reduce(Float(0)) { $0 + $1 * $1 } / Float(centered.count))
+        let peak = centered.map { abs($0) }.max() ?? 0
+        let gain = min(4, max(1, 0.07 / max(rms, 0.00001)), 0.92 / max(peak, 0.00001))
+        return centered.map { $0 * gain }
     }
 }

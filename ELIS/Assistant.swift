@@ -43,7 +43,7 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         }
         recorder.onLevel = { [weak self] rms in
             guard let self, self.phase == .listening else { return }
-            self.level = self.level * 0.55 + rms * 0.45
+            self.level = self.level * 0.68 + rms * 0.32
         }
         recorder.onUtterance = { [weak self] samples in self?.process(samples) }
     }
@@ -130,8 +130,8 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                 let recognized = try await self.speech.recognize(audio)
                 try self.check(ticket)
                 let trimmed = recognized.trimmingCharacters(in: .whitespacesAndNewlines)
-                let lower = trimmed.lowercased().trimmingCharacters(in: .punctuationCharacters)
-                if trimmed.isEmpty || ["[музыка]", "[тишина]", "продолжение следует", "субтитры", "спасибо за просмотр"].contains(lower) {
+                let lower = trimmed.lowercased().trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+                if trimmed.isEmpty || ["музыка", "тишина", "продолжение следует", "субтитры", "спасибо за просмотр", "спасибо за внимание"].contains(lower) {
                     try self.listen()
                     return
                 }
@@ -139,6 +139,7 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                     self.stop()
                     return
                 }
+                self.message = "Услышала: «" + String(trimmed.prefix(160)) + "»"
                 let answer = try await self.brain.answer(trimmed, history: self.history)
                 try self.check(ticket)
                 self.history.append(DialogueTurn(user: trimmed, assistant: answer))
@@ -157,12 +158,7 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         recorder.stop()
         phase = .speaking
         message = nil
-        let cleaned = text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
-        let utterance = AVSpeechUtterance(string: cleaned)
-        // V0.1 uses the installed Russian iOS system voice; Silero is not bundled.
-        utterance.voice = AVSpeechSynthesisVoice(language: "ru-RU")
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.94
-        utterance.pitchMultiplier = 1.02
+        let utterance = VoiceProfile.utterance(for: text)
         currentUtterance = utterance
         speaker.speak(utterance)
     }
@@ -171,11 +167,11 @@ final class Assistant: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         let identity = ObjectIdentifier(utterance)
         Task { @MainActor [weak self] in
             guard let self, self.phase == .speaking, let current = self.currentUtterance, ObjectIdentifier(current) == identity else { return }
-            self.level = min(0.85, 0.38 + Double(characterRange.length) * 0.032)
+            self.level = self.level * 0.35 + min(0.78, 0.30 + Double(characterRange.length) * 0.035) * 0.65
             self.pulse?.cancel()
             self.pulse = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 160_000_000)
-                if !Task.isCancelled { self?.level = 0.12 }
+                if !Task.isCancelled { self?.level = 0.18 }
             }
         }
     }
